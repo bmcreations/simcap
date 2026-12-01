@@ -17,16 +17,21 @@ legacy client and refuse the pasteboard and hinge commands with an error.
 """
 import json
 import os
+import queue
 import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 SIMCAP = ".build/simcap"
 CAPTURE_SECS = 12
 MIN_FRAMES = 30
 FIRST_BYTES_SECS = 150
+REPLY_SECS = 30
+UI_TRIES = 10
+UI_RETRY_SECS = 3
 FLAG_CONFIG = 1 << 63
 FLAG_KEY = 1 << 62
 
@@ -93,6 +98,57 @@ def parse(path, h264_path):
         if r["seconds"] > 0:
             r["fps"] = round((len(pts) - 1) / r["seconds"], 1)
     return r
+
+
+def drive(udid, cmds, out, failures):
+    """Send each command to one `simcap <udid> -input` session and read its
+    reply before sending the next. Returns (command, tries, reply) for each
+    command answered.
+
+    `ui` is sent again until it answers or UI_TRIES run out. On a freshly
+    booted simulator the first accessibility request finds no frontmost
+    application: the smoke saw it on both the macos-26 and xcode-27 runners,
+    and loupe's own probe on xcode-27 had the second request, seconds later,
+    answer."""
+    with open(os.path.join(out, "input.log"), "wb") as err:
+        p = subprocess.Popen([SIMCAP, udid, "-input"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=err, text=True)
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(l.rstrip("\n")) for l in p.stdout], daemon=True).start()
+
+    def ask(c):
+        p.stdin.write(c + "\n")
+        p.stdin.flush()
+        try:
+            return lines.get(timeout=REPLY_SECS)
+        except queue.Empty:
+            return None
+
+    replies = []
+    try:
+        for c, want in cmds:
+            got, tries = ask(c), 1
+            while c == "ui" and got is not None and not got.startswith(want) and tries < UI_TRIES:
+                time.sleep(UI_RETRY_SECS)
+                got, tries = ask(c), tries + 1
+            if got is None:
+                failures.append(f"input: no answer to {c!r} within {REPLY_SECS}s")
+                break
+            replies.append((c, tries, got))
+            if not got.startswith(want):
+                failures.append(f"input: {c!r} answered {got[:120]!r}, want {want!r}")
+    except BrokenPipeError:
+        failures.append(f"input: simcap -input exited with status {p.poll()}")
+    finally:
+        try:
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    return replies
 
 
 def main():
@@ -166,23 +222,11 @@ def main():
             cmds += [("pbget", "ok"), ("hingeangle", "ok")]
         else:
             cmds += [("pbget", "err pasteboard needs Xcode 27"), ("hingeangle", "err hingeangle needs CoreDevice")]
-        replies = "(no reply)"
-        try:
-            p = subprocess.run([SIMCAP, udid, "-input"], input="\n".join(c for c, _ in cmds) + "\n",
-                               capture_output=True, text=True, timeout=60)
-            replies = p.stdout.strip() or p.stderr.strip() or f"(exit {p.returncode}, no output)"
-            lines = p.stdout.strip().splitlines()
-            if len(lines) != len(cmds):
-                failures.append(f"input: {len(lines)} replies to {len(cmds)} commands")
-            for (c, want), got in zip(cmds, lines):
-                if not got.startswith(want):
-                    failures.append(f"input: {c!r} answered {got[:120]!r}, want {want!r}")
-            with open(os.path.join(out, "input-replies.txt"), "w") as f:
-                f.write("\n".join(f"{c}\t{r}" for (c, _), r in zip(cmds, lines)) + "\n")
-        except subprocess.TimeoutExpired:
-            failures.append("input: no answer within 60s")
-        note("Input replies", "\n".join(f"{c:32} -> {r[:160]}" for (c, _), r in
-                                        zip(cmds, replies.splitlines() + [""] * len(cmds))))
+        replies = drive(udid, cmds, out, failures)
+        with open(os.path.join(out, "input-replies.txt"), "w") as f:
+            f.write("".join(f"{c}\t{tries}\t{r}\n" for c, tries, r in replies))
+        note("Input replies", "\n".join(f"{c:32} -> {r[:160]}" + (f"  (try {tries})" if tries > 1 else "")
+                                        for c, tries, r in replies))
 
         time.sleep(max(0, CAPTURE_SECS - 3))
         early = cap.poll()
