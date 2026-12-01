@@ -29,6 +29,7 @@ SIMCAP = ".build/simcap"
 CAPTURE_SECS = 12
 MIN_FRAMES = 30
 FIRST_BYTES_SECS = 150
+STARTUP_SECS = 150
 REPLY_SECS = 30
 UI_TRIES = 10
 UI_RETRY_SECS = 3
@@ -100,41 +101,62 @@ def parse(path, h264_path):
     return r
 
 
-def drive(udid, cmds, out, failures):
-    """Send each command to one `simcap <udid> -input` session and read its
-    reply before sending the next. Returns (command, tries, reply) for each
-    command answered.
+def sample(pid, path):
+    """Where a process is waiting, from three seconds of `sample`.
+    Unprivileged sample returned an empty call graph on the runner, so this
+    uses sudo when it needs no password."""
+    sudo = ["sudo", "-n"] if run("sudo", "-n", "true")[0] == 0 else []
+    run(*sudo, "sample", str(pid), "3", "-file", path)
+    run(*sudo, "chmod", "a+r", path)
+    text = open(path, errors="replace").read() if os.path.exists(path) else "(no sample written)"
+    return text.split("Binary Images:")[0][-7000:]
 
-    `ui` is sent again until it answers or UI_TRIES run out. On a freshly
-    booted simulator the first accessibility request finds no frontmost
-    application: the smoke saw it on both the macos-26 and xcode-27 runners,
-    and loupe's own probe on xcode-27 had the second request, seconds later,
-    answer."""
+
+def drive(udid, cmds, out, failures, note):
+    """Send each command to one `simcap <udid> -input` session and read its
+    reply before sending the next. Returns (command, tries, seconds since
+    the session started, reply) for each command answered.
+
+    The first reply waits on simcap's startup as well, so it gets
+    STARTUP_SECS. On the xcode-27 runner, run 46723782507, startup gave no
+    answer in 30 s while the stream ran at 1.4 fps. A command left
+    unanswered has the input process sampled before it is killed.
+
+    `ui` is sent again until it answers or UI_TRIES run out. Its first
+    request answered "err no frontmost application" on both runners
+    (runs 46721593818 and 46721600157); on macos-26 the third answered
+    (run 46723775589)."""
+    t0 = time.time()
     with open(os.path.join(out, "input.log"), "wb") as err:
         p = subprocess.Popen([SIMCAP, udid, "-input"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=err, text=True)
     lines = queue.Queue()
     threading.Thread(target=lambda: [lines.put(l.rstrip("\n")) for l in p.stdout], daemon=True).start()
 
-    def ask(c):
+    def ask(c, wait):
         p.stdin.write(c + "\n")
         p.stdin.flush()
         try:
-            return lines.get(timeout=REPLY_SECS)
+            return lines.get(timeout=wait)
         except queue.Empty:
             return None
 
     replies = []
     try:
-        for c, want in cmds:
-            got, tries = ask(c), 1
+        for i, (c, want) in enumerate(cmds):
+            wait = STARTUP_SECS if i == 0 else REPLY_SECS
+            got, tries = ask(c, wait), 1
             while c == "ui" and got is not None and not got.startswith(want) and tries < UI_TRIES:
                 time.sleep(UI_RETRY_SECS)
-                got, tries = ask(c), tries + 1
+                wait = REPLY_SECS
+                got, tries = ask(c, wait), tries + 1
             if got is None:
-                failures.append(f"input: no answer to {c!r} within {REPLY_SECS}s")
+                failures.append(f"input: no answer to {c!r} within {wait}s")
+                if p.poll() is None:
+                    note("simcap -input sample", sample(p.pid, os.path.join(out, "input-sample.txt")))
+                p.kill()
                 break
-            replies.append((c, tries, got))
+            replies.append((c, tries, round(time.time() - t0, 1), got))
             if not got.startswith(want):
                 failures.append(f"input: {c!r} answered {got[:120]!r}, want {want!r}")
     except BrokenPipeError:
@@ -201,14 +223,7 @@ def main():
         note("First bytes", f"{first} bytes after {time.time() - t2:.0f}s" if first
              else f"none after {time.time() - t2:.0f}s")
         if not first and cap.poll() is None:
-            # Where simcap is waiting. Unprivileged sample returned an empty
-            # call graph on the runner, so use sudo when it needs no password.
-            sample = os.path.join(out, "simcap-sample.txt")
-            sudo = ["sudo", "-n"] if run("sudo", "-n", "true")[0] == 0 else []
-            run(*sudo, "sample", str(cap.pid), "3", "-file", sample)
-            run(*sudo, "chmod", "a+r", sample)
-            text = open(sample, errors="replace").read() if os.path.exists(sample) else "(no sample written)"
-            note("simcap sample", text.split("Binary Images:")[0][-7000:])
+            note("simcap sample", sample(cap.pid, os.path.join(out, "simcap-sample.txt")))
 
         # Swipes across the home screen give the encoder motion and test the
         # input path at once. Coordinates are framebuffer pixels. Each
@@ -222,11 +237,11 @@ def main():
             cmds += [("pbget", "ok"), ("hingeangle", "ok")]
         else:
             cmds += [("pbget", "err pasteboard needs Xcode 27"), ("hingeangle", "err hingeangle needs CoreDevice")]
-        replies = drive(udid, cmds, out, failures)
+        replies = drive(udid, cmds, out, failures, note)
         with open(os.path.join(out, "input-replies.txt"), "w") as f:
-            f.write("".join(f"{c}\t{tries}\t{r}\n" for c, tries, r in replies))
-        note("Input replies", "\n".join(f"{c:32} -> {r[:160]}" + (f"  (try {tries})" if tries > 1 else "")
-                                        for c, tries, r in replies))
+            f.write("".join(f"{c}\t{tries}\t{secs}\t{r}\n" for c, tries, secs, r in replies))
+        note("Input replies (command, seconds since start, try, reply)",
+             "\n".join(f"{c:30} {secs:6.1f}s  try {tries} -> {r[:150]}" for c, tries, secs, r in replies))
 
         time.sleep(max(0, CAPTURE_SECS - 3))
         early = cap.poll()
