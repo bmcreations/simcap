@@ -37,6 +37,14 @@ and break simcap until it is fixed here.
 
 You need Xcode; the build uses `xcrun swiftc`.
 
+Xcode 27 gives a build with everything. Built where an older CoreDevice is
+installed (Xcode 26), simcap leaves out what needs Xcode 27's: a simulator's
+input goes through SimulatorKit's legacy client, so two-finger gestures,
+orientation and the hinge answer an error, the simulator pasteboard answers an
+error and drops out of `-caps`, and the iPhone Duo's lit panel is not tracked.
+The Makefile reads which CoreDevice is installed; `make simcap
+COREDEVICE_27=0` builds the older form on any Mac.
+
 ```sh
 make simcap               # writes .build/simcap, signed ad hoc
 make simcap TEAM=<team>   # signs it with your Apple Development identity for that team

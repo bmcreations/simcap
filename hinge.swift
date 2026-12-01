@@ -5,12 +5,14 @@
 //   hingeangle   -> ok DEGREES | ok none
 //
 // `none` means the device reports no hinge, which is every simulator but a
-// foldable.
+// foldable. Xcode 26's CoreDevice has no motion capability, so a simcap built
+// against it answers needsXcode27 (hub.swift).
 
 import CoreDevice
 import CoreDeviceUtilities
 import Foundation
 
+#if COREDEVICE_27
 enum HingeReader {
     // angle opens the hinge stream, takes the first valid reading and closes
     // it. nil means the device has no hinge. A reading that has not come in
@@ -48,3 +50,8 @@ enum HingeReader {
         return try out.get()
     }
 }
+#else
+enum HingeReader {
+    static func angle(_ device: RemoteDevice, seconds: Double = 2) throws -> Double? { throw needsXcode27("hinge angle") }
+}
+#endif

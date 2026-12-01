@@ -1,6 +1,7 @@
 // Declarations only, matching the mangled names CoreDevice.framework exports
 // on Xcode 27. Compiled into a .swiftmodule and never linked: simcap
-// links the real framework.
+// links the real framework. What is inside `#if COREDEVICE_27` first ships
+// with Xcode 27; the Makefile sets it from the installed framework.
 import AppKit
 import CoreDeviceUtilities
 import Foundation
@@ -67,7 +68,11 @@ public struct CoreDeviceService {
   public static var sharedConnection: any CoreDeviceServiceConnection { fatalError() }
 }
 public enum DeviceVisibilityClass: String, Hashable, CaseIterable {
-  case `default`, simulators, devicesBeingProvisioned, wirelessPairableDevices
+  case `default`
+#if COREDEVICE_27
+  case simulators
+#endif
+  case devicesBeingProvisioned, wirelessPairableDevices
 }
 
 open class DeviceManager {
@@ -75,7 +80,9 @@ open class DeviceManager {
   open func awaitFullInitialization() async {}
   public static var shared: DeviceManager { fatalError() }
   public final func allDevices() -> [RemoteDevice] { fatalError() }
+#if COREDEVICE_27
   open func waitForPostPluginLoadCheckIn() async {}
+#endif
 }
 
 // Exported by CoreDeviceUtilities under the CoreDevice module name.
@@ -98,7 +105,10 @@ extension CapabilityStaticMember where A == HIDDeviceCapability {
 public enum DigitizerEventType { case start, position, end }
 public enum DigitizerEdge { case none, top, bottom, left, right }
 public enum DigitizerTarget {
-  case mainScreen, display1, display2, display3, display4, display5, display6, display7, display8, display9, display10
+  case mainScreen
+#if COREDEVICE_27
+  case display1, display2, display3, display4, display5, display6, display7, display8, display9, display10
+#endif
 }
 public struct DigitizerPoint {
   public init(x: Double, y: Double) { fatalError() }
@@ -123,6 +133,7 @@ extension CapabilityStaticMember where A == HIDDeviceCapability {
 @_originallyDefinedIn(module: "CoreDevice", macOS 10.10)
 public struct CoreDeviceError: Error {}
 
+#if COREDEVICE_27
 @available(macOS 10.10, *)
 @_originallyDefinedIn(module: "CoreDeviceUtilities", macOS 10.10)
 public enum PasteboardDataInclusionPolicy {
@@ -155,6 +166,7 @@ public struct PasteboardCapability: DeviceCapability {
 extension CapabilityStaticMember where A: DeviceCapability {
   public static var pasteboard: CapabilityStaticMember<PasteboardCapability> { fatalError() }
 }
+#endif
 
 // The device's displays, which say which panel is lit: on the iPhone Duo both
 // framebuffers stay allocated and only one is drawn. Exported by
@@ -164,8 +176,10 @@ public struct Display {
     case unknown, off, activeOn, activeDimmed, inactiveOn
     public var rawValue: String { fatalError() }
   }
+#if COREDEVICE_27
   public var active: Bool? { fatalError() }
   public var backlightState: BacklightState { fatalError() }
+#endif
   public var external: Bool { fatalError() }
   public var displayId: UInt32 { fatalError() }
   public var name: String { fatalError() }
@@ -179,6 +193,7 @@ extension RemoteDevice {
   public var displayInfo: DisplayInfo { get async throws { fatalError() } }
 }
 
+#if COREDEVICE_27
 // Vendor-defined HID reports. Device Hub's hinge slider sends the fold angle
 // this way, page 0xff61 usage 0x5b.
 public protocol HIDVendorDefined: DeviceCapabilityProtocol {
@@ -192,6 +207,7 @@ public struct VendorDefinedHIDCapability: DeviceCapability {
 extension CapabilityStaticMember where A == HIDDeviceCapability {
   public static var vendorDefined: CapabilityStaticMember<VendorDefinedHIDCapability> { fatalError() }
 }
+#endif
 
 // A socket to a service on the device by its RemoteServiceDiscovery name,
 // through the CoreDevice tunnel. Xcode's Device Hub opens the phone's
@@ -236,6 +252,7 @@ extension CapabilityStaticMember where A: DeviceCapability {
   public static var orientationControl: CapabilityStaticMember<OrientationControlCapability> { fatalError() }
 }
 
+#if COREDEVICE_27
 // The hinge's angle as the device reads it, which is what Device Hub's hinge
 // readout shows: a write sets where the hinge goes, and this says where it is.
 public struct DeviceMotionManager {
@@ -252,3 +269,4 @@ public struct MonitorMotionCapability: DeviceCapability {
 extension CapabilityStaticMember where A: DeviceCapability {
   public static var monitorMotion: CapabilityStaticMember<MonitorMotionCapability> { fatalError() }
 }
+#endif

@@ -150,7 +150,12 @@ private func setLit(_ lit: LitDisplay?) {
 // lookup that never returned left an input process under the server reading
 // posture none for its whole life, while fresh processes beside it answered
 // in under a second.
+//
+// Built against Xcode 26's CoreDevice, whose Display has neither `active` nor
+// `backlightState` and which lists no simulators, this does nothing and the
+// largest surface is streamed.
 func watchLitDisplay(udid: String) {
+#if COREDEVICE_27
     guard HubHID.available, let want = UUID(uuidString: udid) else { return }
     let first = DispatchSemaphore(value: 0)
     let claimLock = NSLock()
@@ -182,8 +187,12 @@ func watchLitDisplay(udid: String) {
         }
     }
     _ = first.wait(timeout: .now() + 1)
+#else
+    log("displays: lit panel tracking needs Xcode 27's CoreDevice; streaming the largest surface")
+#endif
 }
 
+#if COREDEVICE_27
 private func pollLit(_ dev: RemoteDevice, _ first: DispatchSemaphore) async {
     var last: LitDisplay?
     var answered = false
@@ -215,3 +224,4 @@ private func pollLit(_ dev: RemoteDevice, _ first: DispatchSemaphore) async {
         }
     }
 }
+#endif

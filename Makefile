@@ -3,7 +3,23 @@
 # CoreDeviceMediaStreamSupport, which -phone-wifi negotiates through, ships
 # nested inside CoreDevice.framework.
 CDMS_DIR := /Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Frameworks
-SRC := main.swift input.swift ax.swift hub.swift orientation.swift hinge.swift pasteboard.swift displays.swift devices.swift \
+
+# CoreDevice is one copy for the whole Mac, installed by an Xcode's first
+# launch, so what simcap links against is that copy, whichever Xcode
+# xcode-select picks. Xcode 27's lists simulators (the `simulators` device
+# class) and adds the pasteboard, hinge, vendor-defined HID and lit-display
+# APIs; Xcode 26's (518.33 with 26.6) has none of them, and a build that
+# names them fails to link. COREDEVICE_27 is 1 when the installed copy
+# exports the simulators class, and 0 compiles those features out: each
+# answers an error saying it needs Xcode 27, and input goes through the
+# legacy client. `make simcap COREDEVICE_27=0` builds the older form here.
+COREDEVICE_BIN := /Library/Developer/PrivateFrameworks/CoreDevice.framework/CoreDevice
+ifndef COREDEVICE_27
+COREDEVICE_27 := $(shell xcrun nm -gU $(COREDEVICE_BIN) 2>/dev/null | grep -qF '_$$s10CoreDevice0B15VisibilityClassO10simulatorsyA2CmFWC' && echo 1 || echo 0)
+endif
+CD_FLAGS := $(if $(filter 1,$(COREDEVICE_27)),-D COREDEVICE_27)
+
+SRC :=main.swift input.swift ax.swift hub.swift orientation.swift hinge.swift pasteboard.swift displays.swift devices.swift \
 	encoder.swift phone.swift phoneinput.swift phoneax.swift wifi.swift rtp.swift hostpasteboard.swift panels.swift sps.swift budget.swift occlusion.swift
 
 .PHONY: simcap clean test
@@ -11,15 +27,16 @@ SRC := main.swift input.swift ax.swift hub.swift orientation.swift hinge.swift p
 # Signed by TEAM when given, so TCC's camera grant for a phone's screen
 # capture survives a rebuild (sign.sh).
 simcap:
+	@echo "simcap: COREDEVICE_27=$(COREDEVICE_27)"
 	mkdir -p .build/coredevice
-	xcrun swiftc -emit-module -enable-library-evolution -parse-as-library -module-name CoreDeviceUtilities \
+	xcrun swiftc -emit-module -enable-library-evolution -parse-as-library $(CD_FLAGS) -module-name CoreDeviceUtilities \
 		coredevice/CoreDeviceUtilities.swift -o .build/coredevice/CoreDeviceUtilities.swiftmodule
-	xcrun swiftc -emit-module -enable-library-evolution -parse-as-library -module-name CoreDevice \
+	xcrun swiftc -emit-module -enable-library-evolution -parse-as-library $(CD_FLAGS) -module-name CoreDevice \
 		-I .build/coredevice coredevice/CoreDevice.swift -o .build/coredevice/CoreDevice.swiftmodule
-	xcrun swiftc -emit-module -enable-library-evolution -parse-as-library -module-name CoreDeviceMediaStreamSupport \
+	xcrun swiftc -emit-module -enable-library-evolution -parse-as-library $(CD_FLAGS) -module-name CoreDeviceMediaStreamSupport \
 		-I .build/coredevice coredevice/CoreDeviceMediaStreamSupport.swift \
 		-o .build/coredevice/CoreDeviceMediaStreamSupport.swiftmodule
-	xcrun swiftc -O -I .build/coredevice $(SRC) -o .build/simcap \
+	xcrun swiftc -O $(CD_FLAGS) -I .build/coredevice $(SRC) -o .build/simcap \
 		-framework VideoToolbox -framework CoreMedia -framework AppKit -framework CoreVideo -framework IOSurface -framework AVFoundation -framework CoreMediaIO \
 		-F /Library/Developer/PrivateFrameworks -F $(CDMS_DIR) \
 		-Xlinker -weak_framework -Xlinker CoreDevice -Xlinker -weak_framework -Xlinker CoreDeviceUtilities \

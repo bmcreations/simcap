@@ -47,8 +47,14 @@ func flag(_ name: String, _ def: Int) -> Int {
 }
 // -caps lets the server tell a build with input from an older one, which
 // would read -input as nothing and start streaming video into the reply pipe.
+// A build against Xcode 26's CoreDevice leaves out the simulator pasteboard,
+// which needs Xcode 27's (COREDEVICE_27 in the Makefile).
 if args == ["-caps"] {
+#if COREDEVICE_27
     print("video\ninput\nui\nroute\nbitrate\nresize\npasteboard\npasteboardimage\nhit\ndevices\nphone\nphoneinput\nphonewifi\nphonehevc\nhostpasteboard\nremote")
+#else
+    print("video\ninput\nui\nroute\nbitrate\nresize\nhit\ndevices\nphone\nphoneinput\nphonewifi\nphonehevc\nhostpasteboard\nremote")
+#endif
     exit(0)
 }
 // Before CoreSimulator is loaded: a physical device needs none of it.

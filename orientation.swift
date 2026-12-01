@@ -24,7 +24,7 @@ final class HubOrientation {
         Task.detached {
             defer { done.signal() }
             guard let dev = await coreDevice(want) else {
-                result = .failure(InputError("CoreDevice does not list \(udid)"))
+                result = .failure(notListed(udid))
                 return
             }
             do {
