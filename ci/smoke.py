@@ -10,7 +10,10 @@ virtual machine; it runs the same on a desk Mac.
     ci/smoke.py [out-dir]     default .build/smoke
 
 Exits non-zero when the stream has too few frames, no keyframe, or an input
-command did not answer `ok`.
+command did not answer as expected. A simcap built against Xcode 27's
+CoreDevice (`-caps` lists `pasteboard`) must route input through CoreDevice
+and read the pasteboard; one built against Xcode 26's must fall back to the
+legacy client and refuse the pasteboard and hinge commands with an error.
 """
 import json
 import os
@@ -105,7 +108,9 @@ def main():
             run("sysctl", "-n", "hw.model", "machdep.cpu.brand_string")[1]]
     note("Host", "\n".join(host))
     note("Displays and GPU", run("system_profiler", "SPDisplaysDataType")[1])
-    note("simcap -caps", run(SIMCAP, "-caps")[1])
+    caps = run(SIMCAP, "-caps")[1]
+    note("simcap -caps", caps)
+    coredevice27 = "pasteboard" in caps.split()
 
     udid, name, runtime = pick_simulator()
     t0 = time.time()
@@ -150,22 +155,33 @@ def main():
             note("simcap sample", text.split("Binary Images:")[0][-7000:])
 
         # Swipes across the home screen give the encoder motion and test the
-        # input path at once. Coordinates are framebuffer pixels.
-        cmds = ["size"]
+        # input path at once. Coordinates are framebuffer pixels. Each
+        # command is paired with the start its reply must have; `route` says
+        # which client carries input, `ok hub` or `ok legacy <why>`.
+        cmds = [("size", "ok"), ("route", "ok hub" if coredevice27 else "ok legacy")]
         for _ in range(3):
-            cmds += ["swipe 900 1200 200 1200 300", "swipe 200 1200 900 1200 300"]
-        cmds += ["button home"]
+            cmds += [("swipe 900 1200 200 1200 300", "ok"), ("swipe 200 1200 900 1200 300", "ok")]
+        cmds += [("key 4", "ok"), ("button home", "ok"), ("ui", "ok")]
+        if coredevice27:
+            cmds += [("pbget", "ok"), ("hingeangle", "ok")]
+        else:
+            cmds += [("pbget", "err pasteboard needs Xcode 27"), ("hingeangle", "err hingeangle needs CoreDevice")]
         replies = "(no reply)"
         try:
-            p = subprocess.run([SIMCAP, udid, "-input"], input="\n".join(cmds) + "\n",
+            p = subprocess.run([SIMCAP, udid, "-input"], input="\n".join(c for c, _ in cmds) + "\n",
                                capture_output=True, text=True, timeout=60)
             replies = p.stdout.strip() or p.stderr.strip() or f"(exit {p.returncode}, no output)"
             lines = p.stdout.strip().splitlines()
-            if len(lines) != len(cmds) or not all(l.startswith("ok") for l in lines):
-                failures.append(f"input: {len(lines)} replies to {len(cmds)} commands, not all ok")
+            if len(lines) != len(cmds):
+                failures.append(f"input: {len(lines)} replies to {len(cmds)} commands")
+            for (c, want), got in zip(cmds, lines):
+                if not got.startswith(want):
+                    failures.append(f"input: {c!r} answered {got[:120]!r}, want {want!r}")
+            with open(os.path.join(out, "input-replies.txt"), "w") as f:
+                f.write("\n".join(f"{c}\t{r}" for (c, _), r in zip(cmds, lines)) + "\n")
         except subprocess.TimeoutExpired:
             failures.append("input: no answer within 60s")
-        note("Input replies", "\n".join(f"{c:32} -> {r}" for c, r in
+        note("Input replies", "\n".join(f"{c:32} -> {r[:160]}" for (c, _), r in
                                         zip(cmds, replies.splitlines() + [""] * len(cmds))))
 
         time.sleep(max(0, CAPTURE_SECS - 3))

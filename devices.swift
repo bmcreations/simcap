@@ -113,13 +113,20 @@ private func summary(_ d: [String: Any]) -> [String: Any] {
 // whether the device offers it: "ok", or the error.
 private func probeCaps(_ dev: RemoteDevice) -> [String: String] {
     typealias Lookup = @Sendable () async throws -> Any
-    let lookups: [(String, Lookup)] = [
+    var lookups: [(String, Lookup)] = [
         ("button", { try await implementation(dev, CapabilityStaticMember<HIDDeviceCapability>.button) }),
         ("keyboard", { try await implementation(dev, CapabilityStaticMember<HIDDeviceCapability>.keyboard) }),
         ("digitizer", { try await implementation(dev, CapabilityStaticMember<HIDDeviceCapability>.digitizer) }),
+    ]
+#if COREDEVICE_27
+    lookups += [
         ("vendorDefined", { try await implementation(dev, CapabilityStaticMember<HIDDeviceCapability>.vendorDefined) }),
         ("pasteboard", { try await implementation(dev, CapabilityStaticMember<HIDDeviceCapability>.pasteboard) }),
     ]
+#else
+    let missing: Lookup = { throw needsXcode27("this capability") }
+    lookups += [("vendorDefined", missing), ("pasteboard", missing)]
+#endif
     var caps: [String: String] = [:]
     for (name, lookup) in lookups {
         let t0 = Date()
@@ -141,9 +148,11 @@ private func probeDisplays(_ dev: RemoteDevice) -> Any {
                 "width": Int(d.nativeSize.width),
                 "height": Int(d.nativeSize.height),
                 "external": d.external,
-                "backlight": d.backlightState.rawValue,
             ]
+#if COREDEVICE_27
+            m["backlight"] = d.backlightState.rawValue
             if let a = d.active { m["active"] = a }
+#endif
             return m
         }
     case .failure(let e):
@@ -195,7 +204,9 @@ func runDevices(_ rest: [String]) -> Never {
         let found = within(15) { () -> [RemoteDevice] in
             let mgr = DeviceManager(serviceConnection: CoreDeviceService.sharedConnection,
                                     allowedDeviceVisibilityClasses: [.default])
+#if COREDEVICE_27
             await mgr.waitForPostPluginLoadCheckIn()
+#endif
             await mgr.awaitFullInitialization()
             return mgr.allDevices()
         }

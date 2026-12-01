@@ -4,8 +4,10 @@ name: simulator smoke
 # input (ci/smoke.py). Hosted runners are virtual machines, so this is also
 # the check that capture and encode work without a physical GPU or display.
 #
-# The runner is xcode-27 because simcap links CoreDevice symbols that first
-# ship with Xcode 27; macos-26 stops at Xcode 26.6 and fails at link time.
+# The default runner is xcode-27. On macos-26, which stops at Xcode 26.6,
+# simcap builds without the features that need Xcode 27's CoreDevice
+# (COREDEVICE_27 in the Makefile), and the smoke checks that input falls back
+# to the legacy client.
 on:
   workflow_dispatch:
     inputs:

@@ -18,6 +18,12 @@
 // the framework is weak-linked, so a simcap built against it still streams
 // video when an Xcode update moves it; `open` then returns nil and input.swift
 // falls back to the legacy client.
+//
+// Built against Xcode 26's CoreDevice (COREDEVICE_27 unset, see the
+// Makefile), CoreDevice lists no simulators, so `open` fails for one and its
+// input takes the legacy client; a physical iPhone still opens here. The
+// hinge and multi-panel touch targets are compiled out and answer
+// needsXcode27.
 
 import CoreDevice
 import Foundation
@@ -33,13 +39,35 @@ func implementation<A: DeviceCapability>(_ d: RemoteDevice, _ m: CapabilityStati
     return impl as Any
 }
 
+// needsXcode27 is the error for a feature this build compiled out because
+// the CoreDevice it was built against, Xcode 26's or older, lacks it.
+func needsXcode27(_ what: String) -> InputError {
+    InputError("\(what) needs Xcode 27's CoreDevice; this simcap was built against an older one")
+}
+
+// notListed is the error when coreDevice finds no device with this udid.
+// Built against Xcode 26's CoreDevice, that is every simulator.
+func notListed(_ udid: String) -> InputError {
+#if COREDEVICE_27
+    InputError("CoreDevice does not list \(udid)")
+#else
+    InputError("CoreDevice does not list \(udid): this simcap was built against a CoreDevice older than Xcode 27's, and that one lists no simulators")
+#endif
+}
+
 // coreDevice finds the simulator among the devices CoreDevice lists.
 // DeviceManager.shared lists only physical devices, so this builds its own
-// manager with simulators allowed.
+// manager with simulators allowed. Xcode 26's has no simulators class, so
+// there it lists physical devices only.
 func coreDevice(_ want: UUID) async -> RemoteDevice? {
+#if COREDEVICE_27
     let mgr = DeviceManager(serviceConnection: CoreDeviceService.sharedConnection,
                             allowedDeviceVisibilityClasses: [.default, .simulators])
     await mgr.waitForPostPluginLoadCheckIn()
+#else
+    let mgr = DeviceManager(serviceConnection: CoreDeviceService.sharedConnection,
+                            allowedDeviceVisibilityClasses: [.default])
+#endif
     await mgr.awaitFullInitialization()
     return mgr.allDevices().first(where: { $0.deviceIdentifier == want })
 }
@@ -50,12 +78,15 @@ final class HubHID {
     let button: (any HIDButton)?
     let keyboard: (any HIDKeyboard)?
     let digitizer: any HIDDigitizer
+#if COREDEVICE_27
     // Optional: only the hinge uses it, and a device without one should
     // not lose its buttons over it.
     let vendor: (any HIDVendorDefined)?
+#endif
     // Kept so a capability can be asked for again after a send; see validate.
     let device: RemoteDevice
 
+#if COREDEVICE_27
     private init(device: RemoteDevice, button: (any HIDButton)?, keyboard: (any HIDKeyboard)?, digitizer: any HIDDigitizer, vendor: (any HIDVendorDefined)?) {
         self.device = device
         self.button = button
@@ -63,6 +94,14 @@ final class HubHID {
         self.digitizer = digitizer
         self.vendor = vendor
     }
+#else
+    private init(device: RemoteDevice, button: (any HIDButton)?, keyboard: (any HIDKeyboard)?, digitizer: any HIDDigitizer) {
+        self.device = device
+        self.button = button
+        self.keyboard = keyboard
+        self.digitizer = digitizer
+    }
+#endif
 
     static var available: Bool { dlopen(coreDevicePath, RTLD_LAZY) != nil }
 
@@ -76,7 +115,7 @@ final class HubHID {
         Task.detached {
             defer { done.signal() }
             guard let dev = await coreDevice(want) else {
-                result = .failure(InputError("CoreDevice does not list \(udid)"))
+                result = .failure(notListed(udid))
                 return
             }
             do {
@@ -87,9 +126,13 @@ final class HubHID {
                 }
                 let b = try? await implementation(dev, CapabilityStaticMember<HIDDeviceCapability>.button)
                 let k = try? await implementation(dev, CapabilityStaticMember<HIDDeviceCapability>.keyboard)
+#if COREDEVICE_27
                 let v = try? await implementation(dev, CapabilityStaticMember<HIDDeviceCapability>.vendorDefined)
                 result = .success(HubHID(device: dev, button: b as? any HIDButton, keyboard: k as? any HIDKeyboard, digitizer: digitizer,
                                          vendor: v as? any HIDVendorDefined))
+#else
+                result = .success(HubHID(device: dev, button: b as? any HIDButton, keyboard: k as? any HIDKeyboard, digitizer: digitizer))
+#endif
             } catch {
                 result = .failure(InputError("CoreDevice: \(error)"))
             }
@@ -199,6 +242,7 @@ final class HubHID {
     }
 }
 
+#if COREDEVICE_27
 extension HubHID {
     func hinge(_ degrees: Double) throws {
         guard let vendor else { throw InputError("CoreDevice has no vendor-defined HID capability here") }
@@ -264,15 +308,31 @@ func openHinge(udid: String) -> Result<HubHinge, InputError> {
     _ = done.wait(timeout: .now() + 10)
     return result
 }
+#else
+extension HubHID {
+    func hinge(_ degrees: Double) throws { throw needsXcode27("hinge") }
+}
+
+final class HubHinge {
+    func set(_ degrees: Double) throws { throw needsXcode27("hinge") }
+}
+
+func openHinge(udid: String) -> Result<HubHinge, InputError> { .failure(needsXcode27("hinge")) }
+#endif
 
 // digitizerTarget aims a touch at panel id, the one chooseSurface picked
 // (panels.swift), or mainScreen for 0. mainScreen is the outer panel on an
 // iPhone Duo, so an unfolded Duo took every touch and did nothing with it.
+// Xcode 26's CoreDevice has mainScreen alone.
 func digitizerTarget(_ id: UInt32) -> DigitizerTarget {
+#if COREDEVICE_27
     let all: [DigitizerTarget] = [.display1, .display2, .display3, .display4, .display5,
                                   .display6, .display7, .display8, .display9, .display10]
     guard id >= 1, Int(id) <= all.count else { return .mainScreen }
     return all[Int(id) - 1]
+#else
+    return .mainScreen
+#endif
 }
 
 // OSAllocatedFlag is a Bool that one thread sets and another reads.

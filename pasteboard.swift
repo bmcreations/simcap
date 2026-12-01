@@ -23,6 +23,7 @@ import Foundation
 // Search offered no Paste.
 private let generalPasteboard = "com.apple.UIKit.pboard.general"
 
+#if COREDEVICE_27
 final class HubPasteboard {
     private let pb: any PasteboardProtocol
 
@@ -117,6 +118,17 @@ final class HubPasteboard {
         return result
     }
 }
+#else
+// Built against Xcode 26's CoreDevice, which has no pasteboard capability:
+// open fails, so every pasteboard command answers needsXcode27.
+final class HubPasteboard {
+    static func open(udid: String) -> Result<HubPasteboard, InputError> { .failure(needsXcode27("pasteboard")) }
+    func text() throws -> String { throw needsXcode27("pasteboard") }
+    func setText(_ s: String) throws { throw needsXcode27("pasteboard") }
+    func setImage(path: String) throws { throw needsXcode27("pasteboard") }
+    func watch(_ onChange: @escaping (String?) -> Void) async throws { throw needsXcode27("pasteboard") }
+}
+#endif
 
 // runPasteboardWatch prints the pasteboard each time it changes, one line
 // per change: `text <base64 of UTF-8>`, or `confidential` for a copy that
