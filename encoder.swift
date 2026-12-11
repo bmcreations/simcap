@@ -74,6 +74,15 @@ final class Encoder {
     var forceKey = true
     var lastEncode: UInt64 = 0
     var frames = 0
+    // When the last keyframe came out of the session, whether forced or by the
+    // keyframe interval. Set in annexB on the session's thread, so under keyLock.
+    private var keyAt: UInt64 = 0
+    private let keyLock = NSLock()
+    var lastKeyAt: UInt64 {
+        keyLock.lock()
+        defer { keyLock.unlock() }
+        return keyAt
+    }
     // The remote track: its own header name, a config packet before every
     // keyframe, quality steered to a rate cap, and a gate that holds it.
     let remote: Bool
@@ -117,6 +126,11 @@ final class Encoder {
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sbuf, createIfNecessary: false) as? [[CFString: Any]]
         let key = !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
         let pts = UInt64(max(0, CMSampleBufferGetPresentationTimeStamp(sbuf).seconds) * 1_000_000)
+        if key {
+            keyLock.lock()
+            keyAt = DispatchTime.now().uptimeNanoseconds
+            keyLock.unlock()
+        }
 
         var nalLen: Int32 = 4
         if key {
@@ -450,7 +464,7 @@ let minGap = UInt64(1_000_000_000 / max(1, maxFPS)) * 3 / 4
 
 // onKeyRequest runs on encodeQueue after a keyframe is asked for. The
 // simulator sets it to capture at once: a static screen composites nothing,
-// and the keyframe waited up to 250ms for the idle floor.
+// and the keyframe would wait for the idle floor's next refresh.
 var onKeyRequest: () -> Void = {}
 
 // startControl reads stdin: EOF means stop; byte 17 asks for a keyframe; 0x80
