@@ -20,7 +20,7 @@ endif
 CD_FLAGS := $(if $(filter 1,$(COREDEVICE_27)),-D COREDEVICE_27)
 
 SRC :=main.swift input.swift ax.swift hub.swift orientation.swift hinge.swift pasteboard.swift displays.swift devices.swift \
-	encoder.swift phone.swift phoneinput.swift phoneax.swift wifi.swift rtp.swift hostpasteboard.swift panels.swift sps.swift budget.swift occlusion.swift idle.swift
+	encoder.swift phone.swift phoneinput.swift phoneax.swift wifi.swift rtp.swift hostpasteboard.swift panels.swift sps.swift budget.swift occlusion.swift banner.swift idle.swift
 
 .PHONY: simcap clean test
 
@@ -75,6 +75,8 @@ test:
 	.build/budget_tests
 	xcrun swiftc -parse-as-library occlusion.swift tests/occlusion_tests.swift -o .build/occlusion_tests
 	.build/occlusion_tests
+	xcrun swiftc -parse-as-library banner.swift tests/banner_tests.swift -o .build/banner_tests
+	.build/banner_tests
 	xcrun swiftc -parse-as-library idle.swift tests/idle_tests.swift -o .build/idle_tests
 	.build/idle_tests
 
