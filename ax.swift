@@ -9,9 +9,11 @@
 // screen; the server scales them to pixels.
 //
 // Output is one JSON object: {"role","subrole","label","value","id",
-// "frame":[x,y,w,h],"focused","disabled","occluded","children"}, with empty and false
-// fields left out. Mapping it onto loupe's
-// node shape happens in Go, where it can be tested.
+// "frame":[x,y,w,h],"focused","disabled","occluded","banner","children"}, with
+// empty and false fields left out. "banner" marks the one node that is a
+// SpringBoard notification banner, appended as the root's last child while one
+// is up: a tap at its frame's centre opens the app that notified. Mapping it
+// onto loupe's node shape happens in Go, where it can be tested.
 
 import CoreGraphics
 import Foundation
@@ -26,10 +28,16 @@ private let maxDepth = 60
 // WKWebView's page in. The simulator's processes are this Mac's, so the
 // path is readable here: on iOS 27.2 it ends
 // WebContentExtension.appex/com.apple.WebKit.WebContent.
-private func isWebContent(_ pid: Int32) -> Bool {
+private func isWebContent(_ pid: Int32) -> Bool { executableName(pid) == "com.apple.WebKit.WebContent" }
+
+// isSpringBoard is the same question for the process that draws the Home
+// Screen and the notification banners.
+private func isSpringBoard(_ pid: Int32) -> Bool { executableName(pid) == "SpringBoard" }
+
+private func executableName(_ pid: Int32) -> String? {
     var buf = [CChar](repeating: 0, count: 4096)
-    guard pid > 0, proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return false }
-    return (String(cString: buf) as NSString).lastPathComponent == "com.apple.WebKit.WebContent"
+    guard pid > 0, proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return nil }
+    return (String(cString: buf) as NSString).lastPathComponent
 }
 
 final class AXTokenDelegate: NSObject {
@@ -166,13 +174,36 @@ final class AXTree {
         }
         let unplaced = markOccluded(all, all: all, screen: screen)
         let webs = webAreas(unplaced.map(\.hit) + probe(all, screen: screen))
-        guard !webs.isEmpty else { return tree.json }
         var added: [Elem] = []
         for w in webs { tree.children.append(readWebArea(w, parent: tree, into: &added)) }
         all += added
-        // Whatever the first pass could not place may sit under a page,
-        // which the second pass can now place.
-        _ = markOccluded(added + unplaced.map(\.el), all: all, screen: screen, hits: unplaced)
+        var banners: [Elem] = []
+        let bannerBox = addBanner(unplaced.map(\.hit), all: all, tree: tree, screen: screen, into: &banners)
+        guard !added.isEmpty || !banners.isEmpty || bannerBox != nil else { return tree.json }
+        all += banners
+        // Whatever the first pass could not place may sit under a page or a
+        // banner, which the second pass can now place.
+        _ = markOccluded(added + banners + unplaced.map(\.el), all: all, screen: screen, hits: unplaced)
+        // A banner is an opaque overlay above the frontmost app. Marking
+        // elements whose centre sits inside its frame covers the ~0.3 s
+        // slide-in window where pass 1 hit-tested them before the banner's
+        // animated layer reached them.
+        if let box = bannerBox, let bf = box.frame, bf.width > 0, bf.height > 0 {
+            for el in all where el !== all.first {
+                guard let f = el.frame, f.width > 0, f.height > 0 else { continue }
+                var cur: Elem? = el
+                var inBanner = false
+                while let c = cur {
+                    if c === box { inBanner = true; break }
+                    cur = c.parent
+                }
+                if !inBanner, bannerCovers(midX: Double(f.midX), midY: Double(f.midY),
+                                           x: Double(bf.origin.x), y: Double(bf.origin.y),
+                                           width: Double(bf.size.width), height: Double(bf.size.height)) {
+                    el.fields["occluded"] = true
+                }
+            }
+        }
         return tree.json
     }
 
@@ -244,6 +275,92 @@ final class AXTree {
             }
         }
         return hits
+    }
+
+    // A notification banner is in SpringBoard's process, not the
+    // application's, and the walk above never meets it (banner.swift has the
+    // measurements). A hit test at its centre does: the candidates are the
+    // hits the first pass could not place, which is where a banner covering
+    // an element leaves that element's hit, then two points near the top of
+    // the screen, which find it over an element-free area too.
+    //
+    // A candidate is dropped, in this order, when it is an element the dump
+    // already holds, is not in SpringBoard, or lacks the banner's identifier:
+    // none of that costs a request beyond reading the one attribute. With no
+    // banner that is all a screen pays, the two probes on top of the hits
+    // dump already made. Only a hit that passes climbs, a parent per request.
+    //
+    // The banner is appended to the root after any web areas, with `banner`
+    // set on it and on nothing below. On the Home Screen the walk already
+    // holds its container, so that element is flagged and nothing is added.
+    // Both containers are childless to the accessibility tree and the text
+    // is in the hit, so the hit is read as the container's child. No clip:
+    // a tap anywhere in the banner's frame reaches it.
+    @discardableResult
+    private func addBanner(_ hits: [NSObject], all: [Elem], tree: Elem, screen: CGRect, into added: inout [Elem]) -> Elem? {
+        guard !screen.isNull, screen.width > 0, screen.height > 0 else { return nil }
+        let limit = bannerHeightLimit(screenHeight: screen.height)
+        let probes = bannerProbeHeights.compactMap { y in translationAt(CGPoint(x: screen.midX, y: y)) }
+        var seen: [NSObject] = []
+        var springBoard: [Int32: Bool] = [:]
+        func inDump(_ t: NSObject?) -> Bool { t.map { t in all.contains { $0.translation?.isEqual(t) ?? false } } ?? false }
+        func height(_ e: NSObject) -> Double {
+            ((e.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue.height).map(Double.init) ?? 0
+        }
+        for hit in hits + probes {
+            if seen.contains(where: { $0.isEqual(hit) }) { continue }
+            seen.append(hit)
+            hit.setValue(token, forKey: "bridgeDelegateToken")
+            guard !inDump(hit), let pid = (hit.value(forKey: "pid") as? NSNumber)?.int32Value else { continue }
+            if springBoard[pid] == nil { springBoard[pid] = isSpringBoard(pid) }
+            guard springBoard[pid] == true,
+                  let el = translator.perform(NSSelectorFromString("macPlatformElementFromTranslation:"), with: hit)?
+                      .takeUnretainedValue() as? NSObject,
+                  let id = el.value(forKey: "accessibilityIdentifier") as? String, id == bannerMarker
+            else { continue }
+            _ = stamp(el)
+            var chain: [NSObject] = [el]
+            func ancestor(_ n: Int) -> NSObject? {
+                while chain.count <= n + 1 {
+                    guard let up = chain.last?.value(forKey: "accessibilityParent") as? NSObject else { return nil }
+                    chain.append(up)
+                }
+                return chain[n + 1]
+            }
+            let found = findBanner(hit: BannerStep(isApplication: false, inDump: false, height: height(el)),
+                                   inSpringBoard: true, id: id, limit: limit) { n in
+                guard let p = ancestor(n) else { return nil }
+                let t = stamp(p)
+                return BannerStep(isApplication: (t?.value(forKey: "isApplicationElement") as? NSNumber)?.boolValue ?? false,
+                                  inDump: inDump(t), height: height(p))
+            }
+            let box: Elem
+            switch found {
+            case .none: continue
+            case .new(let up):
+                let top = up == 0 ? el : chain[up]
+                box = read(top, parent: tree, depth: 1, into: &added)
+                tree.children.append(box)
+                if box.children.isEmpty, up > 0 { box.children = [read(el, parent: box, depth: 2, into: &added)] }
+            case .existing(let up):
+                guard let t = stamp(chain[up]), let held = all.first(where: { $0.translation?.isEqual(t) ?? false }),
+                      held.fields["banner"] == nil
+                else { continue }
+                box = held
+                if box.children.isEmpty { box.children = [read(el, parent: box, depth: 2, into: &added)] }
+            }
+            box.fields["banner"] = true
+            // A second push replaces the first in place: one banner is up at a time.
+            return box
+        }
+        return nil
+    }
+
+    private func translationAt(_ pt: CGPoint) -> NSObject? {
+        typealias AtFn = @convention(c) (AnyObject, Selector, CGPoint, UInt32, AnyObject) -> Unmanaged<AnyObject>?
+        let sel = NSSelectorFromString("objectAtPoint:displayId:bridgeDelegateToken:")
+        guard let imp = class_getMethodImplementation(type(of: translator), sel) else { return nil }
+        return unsafeBitCast(imp, to: AtFn.self)(translator, sel, pt, 0, token)?.takeUnretainedValue() as? NSObject
     }
 
     // The web area answers no accessibilityChildren; a search for its
