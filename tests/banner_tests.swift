@@ -80,6 +80,15 @@ struct BannerTests {
         let r6 = find(bar, parents: endless)
         check(r6.0 == .new(up: bannerClimbLimit) && r6.1 == bannerClimbLimit, "the climb is capped")
 
+        // Geometric occlusion against the banner's resting frame (8, 58.67, 386, 66).
+        check(bannerCovers(midX: 201, midY: 91.67, x: 8, y: 58.67, width: 386, height: 66), "centre inside banner is covered")
+        check(bannerCovers(midX: 8, midY: 58.67, x: 8, y: 58.67, width: 386, height: 66), "top-left edge is inclusive")
+        check(!bannerCovers(midX: 394, midY: 91.67, x: 8, y: 58.67, width: 386, height: 66), "right edge is exclusive")
+        check(!bannerCovers(midX: 201, midY: 124.67, x: 8, y: 58.67, width: 386, height: 66), "bottom edge is exclusive")
+        check(!bannerCovers(midX: 201, midY: 437, x: 8, y: 58.67, width: 386, height: 66), "centre below banner is not covered")
+        check(!bannerCovers(midX: 201, midY: 91.67, x: 8, y: 58.67, width: 0, height: 66), "empty width covers nothing")
+        check(!bannerCovers(midX: 201, midY: 91.67, x: 8, y: 58.67, width: 386, height: 0), "empty height covers nothing")
+
         print(failures == 0 ? "banner: all passed" : "banner: \(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }

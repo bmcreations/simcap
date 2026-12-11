@@ -178,12 +178,32 @@ final class AXTree {
         for w in webs { tree.children.append(readWebArea(w, parent: tree, into: &added)) }
         all += added
         var banners: [Elem] = []
-        addBanner(unplaced.map(\.hit), all: all, tree: tree, screen: screen, into: &banners)
-        guard !added.isEmpty || !banners.isEmpty else { return tree.json }
+        let bannerBox = addBanner(unplaced.map(\.hit), all: all, tree: tree, screen: screen, into: &banners)
+        guard !added.isEmpty || !banners.isEmpty || bannerBox != nil else { return tree.json }
         all += banners
         // Whatever the first pass could not place may sit under a page or a
         // banner, which the second pass can now place.
         _ = markOccluded(added + banners + unplaced.map(\.el), all: all, screen: screen, hits: unplaced)
+        // A banner is an opaque overlay above the frontmost app. Marking
+        // elements whose centre sits inside its frame covers the ~0.3 s
+        // slide-in window where pass 1 hit-tested them before the banner's
+        // animated layer reached them.
+        if let box = bannerBox, let bf = box.frame, bf.width > 0, bf.height > 0 {
+            for el in all where el !== all.first {
+                guard let f = el.frame, f.width > 0, f.height > 0 else { continue }
+                var cur: Elem? = el
+                var inBanner = false
+                while let c = cur {
+                    if c === box { inBanner = true; break }
+                    cur = c.parent
+                }
+                if !inBanner, bannerCovers(midX: Double(f.midX), midY: Double(f.midY),
+                                           x: Double(bf.origin.x), y: Double(bf.origin.y),
+                                           width: Double(bf.size.width), height: Double(bf.size.height)) {
+                    el.fields["occluded"] = true
+                }
+            }
+        }
         return tree.json
     }
 
@@ -276,8 +296,9 @@ final class AXTree {
     // Both containers are childless to the accessibility tree and the text
     // is in the hit, so the hit is read as the container's child. No clip:
     // a tap anywhere in the banner's frame reaches it.
-    private func addBanner(_ hits: [NSObject], all: [Elem], tree: Elem, screen: CGRect, into added: inout [Elem]) {
-        guard !screen.isNull, screen.width > 0, screen.height > 0 else { return }
+    @discardableResult
+    private func addBanner(_ hits: [NSObject], all: [Elem], tree: Elem, screen: CGRect, into added: inout [Elem]) -> Elem? {
+        guard !screen.isNull, screen.width > 0, screen.height > 0 else { return nil }
         let limit = bannerHeightLimit(screenHeight: screen.height)
         let probes = bannerProbeHeights.compactMap { y in translationAt(CGPoint(x: screen.midX, y: y)) }
         var seen: [NSObject] = []
@@ -330,8 +351,9 @@ final class AXTree {
             }
             box.fields["banner"] = true
             // A second push replaces the first in place: one banner is up at a time.
-            return
+            return box
         }
+        return nil
     }
 
     private func translationAt(_ pt: CGPoint) -> NSObject? {

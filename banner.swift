@@ -77,3 +77,13 @@ func findBanner(hit: BannerStep, inSpringBoard: Bool, id: String, limit: Double,
     }
     return .new(up: up)
 }
+
+// bannerCovers reports whether an element's centre falls inside a banner's
+// frame. Matches CGRect.contains: half-open on both axes, false for empty
+// frames. A notification banner is an opaque overlay above the frontmost app,
+// so any non-banner element whose centre sits inside it is occluded even if
+// pass 1 hit-tested it before the banner finished sliding in.
+func bannerCovers(midX: Double, midY: Double, x: Double, y: Double, width: Double, height: Double) -> Bool {
+    guard width > 0, height > 0 else { return false }
+    return midX >= x && midX < x + width && midY >= y && midY < y + height
+}
