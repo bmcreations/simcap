@@ -21,7 +21,8 @@
 // Two things it must do that a change-driven capture does not: send a frame at
 // startup, because a static screen composites nothing and the viewer would
 // wait forever (trap 22's blank canvas), and keep re-encoding on an idle floor
-// so a keyframe is always within reach. It exits when stdin closes, which is
+// (once a second when nothing changed, and on the keyframe interval) so a
+// keyframe is always within reach. It exits when stdin closes, which is
 // how the parent says it is done. A byte of 17 on stdin, scrcpy's
 // TYPE_RESET_VIDEO, forces the next frame to be a keyframe. A byte of 0x80
 // followed by a big-endian u32 sets the average bitrate on the running
@@ -279,6 +280,20 @@ func holdBlack(_ surf: IOSurface) -> Bool {
     return skipBlack(black, windowStart: skipWindow, now: now)
 }
 
+// The surface, seed and turn of the last picture the main encoder took, which
+// the idle floor compares against (idle.swift). The seed is read before the
+// capture, so a write landing during one reads as a change next tick rather
+// than being missed. The floor reads the seed off lastSurf rather than calling
+// currentSurface, which walks the descriptors, on every tick: in a trial that
+// did, simcap's own CPU rose while the encoder service's fell. A new surface
+// or turn fires the composite callback, and the refresh catches anything that
+// does not.
+var lastShot: IdleShot?
+var lastSurf: IOSurface?
+func idleShot(_ s: (surf: IOSurface, turn: Int, id: UInt32)) -> IdleShot {
+    IdleShot(id: IOSurfaceGetID(s.surf), seed: IOSurfaceGetSeed(s.surf), turn: s.turn)
+}
+
 // Coalesces composite callbacks: at most one capture is queued, and captures
 // are spaced by the frame interval.
 var pending = false
@@ -290,7 +305,13 @@ func schedule() {
         let wait = lastEncode + minGap > now ? lastEncode + minGap - now : 0
         encodeQueue.asyncAfter(deadline: .now() + .nanoseconds(Int(wait))) {
             pending = false
-            autoreleasepool { if let s = currentSurface(), !holdBlack(s.surf) { encode(s.surf, s.turn) } }
+            autoreleasepool {
+                guard let s = currentSurface(), !holdBlack(s.surf) else { return }
+                let shot = idleShot(s)
+                let before = mainEncoder.frames
+                encode(s.surf, s.turn)
+                if mainEncoder.frames != before { lastShot = shot; lastSurf = s.surf }
+            }
         }
     }
 }
@@ -307,19 +328,37 @@ for d in descriptors where d.responds(to: register) {
     unsafeBitCast(imp, to: Fn.self)(d, register, NSUUID(), callbackQueue, changed as AnyObject, changed as AnyObject, props as AnyObject)
 }
 
-// The idle floor: a static screen composites nothing, so re-encode what is
-// there every 250ms. That is what gets a frame out at startup and keeps the
-// keyframe interval honest on a screen nobody is touching. A panel lighting
-// on a fold composites nothing either, so on a foldable the floor drops to
-// 50ms while pollLitFast's window is open, and the new panel is seen as soon
-// as it lights rather than up to 250ms later. Between folds it still looks
-// every 50ms for the streamed panel going black, the first sign of one,
-// without encoding.
+// The idle floor: a static screen composites nothing, so every 250ms look at
+// what is there. That is what gets a frame out at startup and keeps frames
+// and keyframes coming on a screen nobody is touching. A surface whose seed
+// has moved is encoded at once; an unchanged one only for a refresh about
+// once a second and when the keyframe interval falls due (idle.swift). A
+// keyframe asked for (byte 17, a joining viewer) does not wait for any of
+// this: onKeyRequest captures at once. A panel lighting on a fold composites
+// nothing either, so on a foldable the floor drops to 50ms while pollLitFast's
+// window is open, encoding every time, and the new panel is seen as soon as
+// it lights rather than up to 250ms later. Between folds it still looks every
+// 50ms for the streamed panel going black, the first sign of one, without
+// encoding.
+let idleTick: UInt64 = panelCount() >= 2 ? 50_000_000 : 250_000_000
+let idleRefresh: UInt64 = 1_000_000_000
 let idle = DispatchSource.makeTimerSource(queue: encodeQueue)
-idle.schedule(deadline: .now(), repeating: .milliseconds(panelCount() >= 2 ? 50 : 250))
+idle.schedule(deadline: .now(), repeating: .nanoseconds(Int(idleTick)))
 idle.setEventHandler {
-    let floor: UInt64 = litPollingFast() ? 50_000_000 : 250_000_000
-    if DispatchTime.now().uptimeNanoseconds - lastEncode >= floor { schedule(); return }
+    let fast = litPollingFast()
+    let floor: UInt64 = fast ? 50_000_000 : 250_000_000
+    let now = DispatchTime.now().uptimeNanoseconds
+    let keyAt = mainEncoder.lastKeyAt
+    let seen = lastSurf.flatMap { surf in lastShot.map { IdleShot(id: $0.id, seed: IOSurfaceGetSeed(surf), turn: $0.turn) } }
+    let action = idleAction(sinceEncode: now - lastEncode, sinceKey: now > keyAt ? now - keyAt : 0, tick: idleTick,
+                            floor: floor, refresh: idleRefresh, keyInterval: UInt64(keyframeSecs) * 1_000_000_000,
+                            keyPending: mainEncoder.forceKey, fast: fast,
+                            last: lastShot, now: seen)
+    switch action {
+    case .key: mainEncoder.forceKey = true; schedule(); return
+    case .encode: schedule(); return
+    case .skip: break
+    }
     if panelCount() >= 2, lastStreamed?.black == false, let s = currentSurface(), surfaceIsBlack(s.surf) { schedule() }
 }
 idle.resume()
