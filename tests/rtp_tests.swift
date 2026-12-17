@@ -146,6 +146,18 @@ func dropping(_ packets: [Packet], picture pic: Int, at offsets: [Int]) -> [Pack
 @main
 struct Tests {
     static func main() {
+        test("the Wi-Fi receiver follows both CoreDevice log formats") {
+            for label in ["ReceiverIP: ", "direction: output, hostIP: "] {
+                let line = "startMediaStream(with:): " + label + "fd00::2, port: 63171"
+                check(rtpReceiver(in: line) == nil, "partial port")
+                let receiver = rtpReceiver(in: line + ".\n")
+                check(receiver?.0 == "fd00::2" && receiver?.1 == 63171, label)
+            }
+            check(rtpReceiver(in: "direction: input, hostIP: fd00::2, port: 1234.") == nil, "input stream")
+            check(rtpReceiver(in: "ReceiverIP: fd00::2, port: 70000.") == nil, "invalid port")
+            check(rtpReceiver(in: "ReceiverIP: fd00::2\nother, port: 1234.") == nil, "unrelated port")
+        }
+
         test("a clean stream comes out picture for picture") {
             let pics = gops(2)
             let r = run(packetize(pics))

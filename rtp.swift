@@ -1,5 +1,21 @@
 import Foundation
 
+// CoreDevice changed the receiver label in Xcode 27.3. Match only the
+// output stream, and wait for the port delimiter across log pipe reads.
+func rtpReceiver(in log: String) -> (String, UInt16)? {
+    for prefix in ["ReceiverIP: ", "direction: output, hostIP: "] {
+        guard let label = log.range(of: prefix) else { continue }
+        let line = log[label.upperBound...].prefix { !$0.isNewline }
+        guard let separator = line.range(of: ", port: ") else { continue }
+        let ip = line[..<separator.lowerBound]
+        let digits = line[separator.upperBound...].prefix { $0.isNumber }
+        guard digits.endIndex < log.endIndex, let port = UInt16(digits), port != 0,
+              !ip.isEmpty else { continue }
+        return (String(ip), port)
+    }
+    return nil
+}
+
 // HEVCDepacketizer turns the phone's RTP video packets (RFC 7798) into whole
 // access units, and holds back everything after a lost packet until an IRAP
 // picture the decoder can start from. No sockets and no VideoToolbox, so the
