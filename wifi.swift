@@ -38,7 +38,7 @@ private func bytes32(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8(v >> 16 & 
 // MARK: - the negotiation, read from this process's own log
 
 // watchNegotiation tails `log stream` for this process. CoreDevice logs the
-// receiver it told the phone to send to ("ReceiverIP: <ip>, port: <p>") and
+// receiver it told the phone to send to (see rtpReceiver) and
 // then the session config it gave avconferenced, which carries the Mac's
 // SSRC. Nothing in the framework's API returns either. It returns once the
 // log stream is running, so nothing logged after is missed.
@@ -46,7 +46,7 @@ private func watchNegotiation(receiver: @escaping (String, UInt16) -> Void, ssrc
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/log")
     p.arguments = ["stream", "--style", "compact", "--predicate",
-                   "processID == \(getpid()) AND (eventMessage CONTAINS \"ReceiverIP\" OR eventMessage CONTAINS \"vcMediaStreamLocalSSRC\")"]
+                   "processID == \(getpid()) AND (eventMessage CONTAINS \"ReceiverIP\" OR eventMessage CONTAINS \"direction: output, hostIP:\" OR eventMessage CONTAINS \"vcMediaStreamLocalSSRC\")"]
     let pipe = Pipe()
     p.standardOutput = pipe
     p.standardError = FileHandle.nullDevice
@@ -59,13 +59,9 @@ private func watchNegotiation(receiver: @escaping (String, UInt16) -> Void, ssrc
             if first { first = false; started.signal() }
             if d.isEmpty { return }
             acc += String(decoding: d, as: UTF8.self)
-            if !sawReceiver, let r = acc.range(of: "ReceiverIP: ") {
-                let rest = acc[r.upperBound...]
-                if let comma = rest.range(of: ", port: "), let nl = rest[comma.upperBound...].firstIndex(where: { !$0.isNumber }),
-                   let port = UInt16(rest[comma.upperBound..<nl]) {
-                    sawReceiver = true
-                    receiver(String(rest[..<comma.lowerBound]), port)
-                }
+            if !sawReceiver, let (ip, port) = rtpReceiver(in: acc) {
+                sawReceiver = true
+                receiver(ip, port)
             }
             if let r = acc.range(of: "vcMediaStreamLocalSSRC = ") {
                 let digits = acc[r.upperBound...].prefix(while: { $0.isNumber })
