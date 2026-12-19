@@ -166,8 +166,15 @@ final class Encoder {
             budgetLock.lock()
             let now = DispatchTime.now().uptimeNanoseconds
             budget.spend(payload.count, now: now)
-            if !key { steer.observe(payload.count, now: now) }
+            let restored = !key && steer.observe(payload.count, now: now)
             budgetLock.unlock()
+            // The steer just went back to full quality on a still picture. A
+            // still screen composites nothing, so no capture is coming to carry
+            // it, and the idle floor's next refresh is a second away: ask for
+            // one now. It cannot loop: restored needs q below maxQ, and this
+            // capture's frame (a big one, or the picture is already crisp)
+            // finds it at maxQ.
+            if restored { encodeQueue.async { [self] in if gateOpen { wake() } } }
         }
     }
 
