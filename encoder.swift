@@ -25,10 +25,11 @@ let startCode = Data([0, 0, 0, 1])
 let encodeQueue = DispatchQueue(label: "simcap.encode", qos: .userInteractive)
 let t0 = DispatchTime.now().uptimeNanoseconds
 
-// makePool makes a pool of w x h NV12 buffers backed by IOSurfaces.
-func makePool(_ w: Int, _ h: Int) -> CVPixelBufferPool {
+// makePool makes a pool of w x h buffers backed by IOSurfaces, NV12 unless the
+// caller asks for the format of the pictures it will hold.
+func makePool(_ w: Int, _ h: Int, format: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) -> CVPixelBufferPool {
     let attrs: [CFString: Any] = [
-        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelBufferPixelFormatTypeKey: format,
         kCVPixelBufferWidthKey: w,
         kCVPixelBufferHeightKey: h,
         kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
@@ -58,6 +59,9 @@ final class Encoder {
     var scaledPool: CVPixelBufferPool?
     var rotator: VTPixelRotationSession?
     var rotatedPool: CVPixelBufferPool?
+    // The pixel format of the pictures the session was last given, so a turned
+    // copy of one can stay in that format (makeScaler).
+    var sourceFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     var lastParams = Data()
     var forceKey = true
     var lastEncode: UInt64 = 0
@@ -241,7 +245,14 @@ final class Encoder {
             }
             VTSessionSetProperty(r, key: kVTPixelRotationPropertyKey_Rotation, value: rotation)
             rotator = r
-            rotatedPool = makePool(uw, uh)
+            // Turned in the source's own format (BGRA on the simulator path), not
+            // NV12: the rotator's BGRA-to-NV12 step drops every other chroma
+            // sample, and the scaler after it can only average what is left.
+            // Left as BGRA, the scaler does the conversion while it scales and
+            // averages the chroma under each output sample. Measured on this Mac
+            // with a red/blue checkerboard turned and halved: NV12 first gave
+            // Cb/Cr 90/241 (one colour picked), BGRA first 153/195 (the mix).
+            rotatedPool = makePool(uw, uh, format: sourceFormat)
         }
         guard (outWidth, outHeight) != (uw, uh) else { return }
         var s: VTPixelTransferSession?
@@ -249,9 +260,6 @@ final class Encoder {
             fail("VTPixelTransferSessionCreate")
         }
         VTSessionSetProperty(s, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Normal)
-        // The default decimates, dropping rows and columns, which aliases text
-        // and thin strokes. Averaging the skipped samples keeps them readable.
-        VTSessionSetProperty(s, key: kVTPixelTransferPropertyKey_DownsamplingMode, value: kVTDownsamplingMode_Average)
         scaler = s
         scaledPool = makePool(outWidth, outHeight)
     }
@@ -294,6 +302,7 @@ final class Encoder {
     // encodePixels encodes one picture turned t degrees clockwise from upright.
     // Runs on encodeQueue, which owns the session.
     func encodePixels(_ captured: CVPixelBuffer, _ t: Int) {
+        sourceFormat = CVPixelBufferGetPixelFormatType(captured)
         ensureSession(CVPixelBufferGetWidth(captured), CVPixelBufferGetHeight(captured), t)
         var pixels = captured
         if let rotator, let rotatedPool {
@@ -318,6 +327,7 @@ final class Encoder {
     // header are set up while the gate is held, so the reader has the size
     // early, but nothing is scaled or encoded until it opens.
     func encodeRemote(_ upright: CVPixelBuffer, scaled: CVPixelBuffer, size: (Int, Int)) {
+        sourceFormat = CVPixelBufferGetPixelFormatType(upright)
         ensureSession(CVPixelBufferGetWidth(upright), CVPixelBufferGetHeight(upright), 0)
         guard gateOpen else { return }
         let now = DispatchTime.now().uptimeNanoseconds
