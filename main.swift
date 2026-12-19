@@ -91,7 +91,7 @@ let maxFPS = flag("-fps", 60)
 // Longest edge of the encoded picture, 0 for the framebuffer's own size. The
 // framebuffer is 1206x2622 on an iPhone 17, six times the pixels of a phone
 // capped at 1080, and at that size a keyframe took 176ms to write to a viewer.
-let flagMaxSize = flag("-maxsize", 0)
+let flagMaxSize = max(0, flag("-maxsize", 0))
 // A var because stdin can lower it on a slow link (0x81); a rebuild for a new
 // shape keeps the size last set, as bitRate does.
 var maxSize = flagMaxSize // the Encoder keeps its own copy; this seeds it
@@ -101,8 +101,9 @@ let keyframeSecs = max(1, flag("-keyint", 1))
 // The remote encoder's highest quality, 0-100 (VideoToolbox Quality x 100). It
 // starts here and QualitySteer (budget.swift) lowers it to hold frames to the
 // rate cap from stdin (0x84). 60 kept a scrolling 664x1440 list near
-// 0.9-1.9 Mbps in an offline test.
-let remoteQuality = Double(min(100, max(1, flag("-remote-quality", 60)))) / 100
+// 0.9-1.9 Mbps in an offline test. The default is 80 so a still screen settles
+// crisper; the steer and the budget (budget.swift) still hold the cap.
+let remoteQuality = Double(min(100, max(1, flag("-remote-quality", 80)))) / 100
 // -remote-budget-ms is how much link time the remote track may queue in a
 // burst before it skips captures (budget.swift); 0 turns the budget off.
 // SIMCAP_REMOTE_BUDGET_MS sets the default, for the stream bench.

@@ -25,22 +25,11 @@ let startCode = Data([0, 0, 0, 1])
 let encodeQueue = DispatchQueue(label: "simcap.encode", qos: .userInteractive)
 let t0 = DispatchTime.now().uptimeNanoseconds
 
-// scaledSize fits w x h inside maxSize on its longest edge, keeping the shape,
-// with both sides a multiple of 8 as scrcpy's own encoder rounds them.
-func scaledSize(_ w: Int, _ h: Int, _ maxSize: Int) -> (Int, Int) {
-    let long = max(w, h)
-    // The encoder crops an odd side to even, which left the SPS a pixel
-    // short of the header on the Duo's 2853x2007 inner panel.
-    guard maxSize > 0, long > maxSize else { return (w & ~1, h & ~1) }
-    let f = Double(maxSize) / Double(long)
-    func r8(_ v: Int) -> Int { max(8, Int((Double(v) * f / 8).rounded()) * 8) }
-    return (r8(w), r8(h))
-}
-
-// makePool makes a pool of w x h NV12 buffers backed by IOSurfaces.
-func makePool(_ w: Int, _ h: Int) -> CVPixelBufferPool {
+// makePool makes a pool of w x h buffers backed by IOSurfaces, NV12 unless the
+// caller asks for the format of the pictures it will hold.
+func makePool(_ w: Int, _ h: Int, format: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) -> CVPixelBufferPool {
     let attrs: [CFString: Any] = [
-        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelBufferPixelFormatTypeKey: format,
         kCVPixelBufferWidthKey: w,
         kCVPixelBufferHeightKey: h,
         kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
@@ -70,6 +59,9 @@ final class Encoder {
     var scaledPool: CVPixelBufferPool?
     var rotator: VTPixelRotationSession?
     var rotatedPool: CVPixelBufferPool?
+    // The pixel format of the pictures the session was last given, so a turned
+    // copy of one can stay in that format (makeScaler).
+    var sourceFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     var lastParams = Data()
     var forceKey = true
     var lastEncode: UInt64 = 0
@@ -178,8 +170,15 @@ final class Encoder {
             budgetLock.lock()
             let now = DispatchTime.now().uptimeNanoseconds
             budget.spend(payload.count, now: now)
-            if !key { steer.observe(payload.count, now: now) }
+            let restored = !key && steer.observe(payload.count, now: now)
             budgetLock.unlock()
+            // The steer just went back to full quality on a still picture. A
+            // still screen composites nothing, so no capture is coming to carry
+            // it, and the idle floor's next refresh is a second away: ask for
+            // one now. It cannot loop: restored needs q below maxQ, and this
+            // capture's frame (a big one, or the picture is already crisp)
+            // finds it at maxQ.
+            if restored { encodeQueue.async { [self] in if gateOpen { wake() } } }
         }
     }
 
@@ -246,7 +245,14 @@ final class Encoder {
             }
             VTSessionSetProperty(r, key: kVTPixelRotationPropertyKey_Rotation, value: rotation)
             rotator = r
-            rotatedPool = makePool(uw, uh)
+            // Turned in the source's own format (BGRA on the simulator path), not
+            // NV12: the rotator's BGRA-to-NV12 step drops every other chroma
+            // sample, and the scaler after it can only average what is left.
+            // Left as BGRA, the scaler does the conversion while it scales and
+            // averages the chroma under each output sample. Measured on this Mac
+            // with a red/blue checkerboard turned and halved: NV12 first gave
+            // Cb/Cr 90/241 (one colour picked), BGRA first 153/195 (the mix).
+            rotatedPool = makePool(uw, uh, format: sourceFormat)
         }
         guard (outWidth, outHeight) != (uw, uh) else { return }
         var s: VTPixelTransferSession?
@@ -296,6 +302,7 @@ final class Encoder {
     // encodePixels encodes one picture turned t degrees clockwise from upright.
     // Runs on encodeQueue, which owns the session.
     func encodePixels(_ captured: CVPixelBuffer, _ t: Int) {
+        sourceFormat = CVPixelBufferGetPixelFormatType(captured)
         ensureSession(CVPixelBufferGetWidth(captured), CVPixelBufferGetHeight(captured), t)
         var pixels = captured
         if let rotator, let rotatedPool {
@@ -320,6 +327,7 @@ final class Encoder {
     // header are set up while the gate is held, so the reader has the size
     // early, but nothing is scaled or encoded until it opens.
     func encodeRemote(_ upright: CVPixelBuffer, scaled: CVPixelBuffer, size: (Int, Int)) {
+        sourceFormat = CVPixelBufferGetPixelFormatType(upright)
         ensureSession(CVPixelBufferGetWidth(upright), CVPixelBufferGetHeight(upright), 0)
         guard gateOpen else { return }
         let now = DispatchTime.now().uptimeNanoseconds
@@ -420,9 +428,10 @@ final class Encoder {
     // setMaxSize changes the longest edge, 0 meaning the -maxsize flag's, and
     // rebuilds the session only when the encoded size would change. It goes
     // through the same path as a rotation: viewers see a new SPS and a keyframe.
-    // Runs on encodeQueue.
+    // The stdout encoder stays under the flag; the remote one may go above it,
+    // up to the framebuffer's own size (resolveMaxSize). Runs on encodeQueue.
     func setMaxSize(_ px: Int) {
-        maxSize = px == 0 ? flagMaxSize : (flagMaxSize > 0 ? min(px, flagMaxSize) : px)
+        maxSize = resolveMaxSize(px, flagMax: flagMaxSize, remote: remote)
         guard session != nil else { return }
         let (uw, uh) = turned(width, height, turn)
         let size = scaledSize(uw, uh, maxSize)
