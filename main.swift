@@ -91,7 +91,7 @@ let maxFPS = flag("-fps", 60)
 // Longest edge of the encoded picture, 0 for the framebuffer's own size. The
 // framebuffer is 1206x2622 on an iPhone 17, six times the pixels of a phone
 // capped at 1080, and at that size a keyframe took 176ms to write to a viewer.
-let flagMaxSize = flag("-maxsize", 0)
+let flagMaxSize = max(0, flag("-maxsize", 0))
 // A var because stdin can lower it on a slow link (0x81); a rebuild for a new
 // shape keeps the size last set, as bitRate does.
 var maxSize = flagMaxSize // the Encoder keeps its own copy; this seeds it
