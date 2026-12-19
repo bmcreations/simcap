@@ -25,18 +25,6 @@ let startCode = Data([0, 0, 0, 1])
 let encodeQueue = DispatchQueue(label: "simcap.encode", qos: .userInteractive)
 let t0 = DispatchTime.now().uptimeNanoseconds
 
-// scaledSize fits w x h inside maxSize on its longest edge, keeping the shape,
-// with both sides a multiple of 8 as scrcpy's own encoder rounds them.
-func scaledSize(_ w: Int, _ h: Int, _ maxSize: Int) -> (Int, Int) {
-    let long = max(w, h)
-    // The encoder crops an odd side to even, which left the SPS a pixel
-    // short of the header on the Duo's 2853x2007 inner panel.
-    guard maxSize > 0, long > maxSize else { return (w & ~1, h & ~1) }
-    let f = Double(maxSize) / Double(long)
-    func r8(_ v: Int) -> Int { max(8, Int((Double(v) * f / 8).rounded()) * 8) }
-    return (r8(w), r8(h))
-}
-
 // makePool makes a pool of w x h NV12 buffers backed by IOSurfaces.
 func makePool(_ w: Int, _ h: Int) -> CVPixelBufferPool {
     let attrs: [CFString: Any] = [
@@ -254,6 +242,9 @@ final class Encoder {
             fail("VTPixelTransferSessionCreate")
         }
         VTSessionSetProperty(s, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Normal)
+        // The default decimates, dropping rows and columns, which aliases text
+        // and thin strokes. Averaging the skipped samples keeps them readable.
+        VTSessionSetProperty(s, key: kVTPixelTransferPropertyKey_DownsamplingMode, value: kVTDownsamplingMode_Average)
         scaler = s
         scaledPool = makePool(outWidth, outHeight)
     }
@@ -420,9 +411,10 @@ final class Encoder {
     // setMaxSize changes the longest edge, 0 meaning the -maxsize flag's, and
     // rebuilds the session only when the encoded size would change. It goes
     // through the same path as a rotation: viewers see a new SPS and a keyframe.
-    // Runs on encodeQueue.
+    // The stdout encoder stays under the flag; the remote one may go above it,
+    // up to the framebuffer's own size (resolveMaxSize). Runs on encodeQueue.
     func setMaxSize(_ px: Int) {
-        maxSize = px == 0 ? flagMaxSize : (flagMaxSize > 0 ? min(px, flagMaxSize) : px)
+        maxSize = resolveMaxSize(px, flagMax: flagMaxSize, remote: remote)
         guard session != nil else { return }
         let (uw, uh) = turned(width, height, turn)
         let size = scaledSize(uw, uh, maxSize)
