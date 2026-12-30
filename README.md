@@ -27,11 +27,15 @@ covers how the server uses them.
 
 ## Private frameworks
 
-simcap calls frameworks that Apple ships with Xcode but doesn't document or
-support: CoreSimulator, SimulatorKit and AccessibilityPlatformTranslation for
-simulators, and CoreDevice and CoreDeviceMediaStreamSupport for physical
-phones. They load from your own Xcode install. An Xcode update can change them
-and break simcap until it is fixed here.
+| Frameworks | Loading | Used for |
+| --- | --- | --- |
+| `AVFoundation`, `CoreMediaIO` (macOS) | Standard link | `-phone` USB video, `-hostpasteboard` (no Xcode needed) |
+| `CoreSimulator`, `SimulatorKit`, `AccessibilityPlatformTranslation`, `AVConference` | Runtime `dlopen` / `dlsym` | Simulator framebuffer, legacy HID, simulator AX, Wi-Fi receiver |
+| `CoreDevice`, `CoreDeviceUtilities`, `CoreDeviceMediaStreamSupport` | `-weak_framework` (`coredevice/*.swift` stubs) | Phone listing/HID/AX, `-phone-wifi`, Xcode 27 simulator features (`COREDEVICE_27`) |
+
+Private frameworks load from your own Xcode install; an Xcode update can break simcap until fixed here.
+
+`bridge/` (`simcap-bridge`, Rust + `idevice`) reads a cabled iPhone's AX tree over its own CoreDevice tunnel, since `remoted` refuses `remoteAXService` to `CoreDeviceService`.
 
 ## Building
 
