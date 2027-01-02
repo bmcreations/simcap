@@ -19,6 +19,7 @@
 //   keydown USAGE | keyup USAGE
 //   size                       -> ok W H
 //   ui                         -> ok {json}, the accessibility tree (ax.swift)
+//   shot BASE64-PATH           -> ok          (capture live IOSurface as PNG to path)
 //   orient get|set NAME|rotate left|right   -> ok NAME locked|unlocked
 //                              (orientation.swift)
 //   hwkeyboard on|off          connect or disconnect the hardware keyboard,
@@ -155,7 +156,7 @@ private func setHardwareKeyboard(_ device: NSObject, _ on: Bool) throws {
 // to upright, and its panel's screenID, which a touch is aimed at (0 for the
 // main screen). Coordinates arrive on the upright screen, the space the
 // video, simctl's screenshot and the accessibility tree share.
-func runInput(device: NSObject, udid: String, screen: @escaping () -> (Int, Int, Int, UInt32)) -> Never {
+func runInput(device: NSObject, udid: String, screen: @escaping () -> (Int, Int, Int, UInt32), screenshot: @escaping (String) throws -> Void) -> Never {
     // Everything that builds a message runs on the main thread: the mouse
     // builder reads AppKit's per-thread state, and off the main thread the
     // simulator drops what it builds without a word.
@@ -547,6 +548,19 @@ func runInput(device: NSObject, udid: String, screen: @escaping () -> (Int, Int,
                     if tree == nil { tree = try AXTree(device: device) }
                     let data = try JSONSerialization.data(withJSONObject: try tree!.hit(CGPoint(x: x, y: y)), options: [.sortedKeys])
                     reply = "ok " + String(decoding: data, as: UTF8.self)
+                } catch { reply = "err \(error)" }
+                writeReply(reply)
+                continue
+            }
+            if f[0] == "shot" {
+                do {
+                    guard f.count == 2,
+                          let data = Data(base64Encoded: String(f[1])),
+                          let path = String(data: data, encoding: .utf8),
+                          !path.isEmpty
+                    else { throw InputError("shot BASE64-PATH") }
+                    try screenshot(path)
+                    reply = "ok"
                 } catch { reply = "err \(error)" }
                 writeReply(reply)
                 continue

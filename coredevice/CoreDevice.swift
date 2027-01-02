@@ -269,4 +269,17 @@ public struct MonitorMotionCapability: DeviceCapability {
 extension CapabilityStaticMember where A: DeviceCapability {
   public static var monitorMotion: CapabilityStaticMember<MonitorMotionCapability> { fatalError() }
 }
+
+// Screenshot capture on physical iOS devices through CoreDevice's own
+// capability (the same path `devicectl device capture screenshot` uses).
+public protocol CaptureScreenshotProtocol: DeviceCapabilityProtocol {
+  func captureScreenshot(displayUniqueID: String?, format: ScreenshotImageFormat) async throws(CoreDeviceError) -> CaptureScreenshotOutput
+}
+public struct CaptureScreenshotCapability: DeviceCapability {
+  public typealias ProtocolType = Any
+  public typealias ImplType = Any
+}
+extension CapabilityStaticMember where A: DeviceCapability {
+  public static var captureScreenshot: CapabilityStaticMember<CaptureScreenshotCapability> { fatalError() }
+}
 #endif
