@@ -35,6 +35,9 @@
 // are not checked one by one; a heartbeat covers them (see `lost`).
 
 import CoreDevice
+#if COREDEVICE_27
+import CoreDeviceUtilities
+#endif
 import Foundation
 
 // phoneScreen is the size in pixels of the phone's own display: the one
@@ -87,6 +90,9 @@ func runPhoneInput(identifier: String) -> Never {
     }
     var hub: Result<HubHID, InputError>?
     var screen: (Int, Int)?
+#if COREDEVICE_27
+    var shotCap: (any CaptureScreenshotProtocol)?
+#endif
 
     // The viewer's touch, touch2, keydown and keyup are not checked one by
     // one: a round trip on every down would add 170-610ms to a drag over
@@ -228,6 +234,58 @@ func runPhoneInput(identifier: String) -> Never {
         case "size":
             let (w, h) = try size()
             return "ok \(w) \(h)"
+        case "shot":
+#if COREDEVICE_27
+            guard f.count == 2,
+                  let pathData = Data(base64Encoded: String(f[1])),
+                  let path = String(data: pathData, encoding: .utf8),
+                  !path.isEmpty
+            else { throw InputError("shot BASE64-PATH") }
+            if lost.value { shotCap = nil; hold(); lost.clear() }
+            let cap = shotCap
+            var result: Result<(any CaptureScreenshotProtocol, Data), Error> = .failure(Unreachable(description: "CoreDevice screenshot timed out after 10s"))
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                defer { done.signal() }
+                do {
+                    let activeCap: any CaptureScreenshotProtocol
+                    if let existing = cap {
+                        activeCap = existing
+                    } else {
+                        guard let dev = await coreDevice(want) else {
+                            result = .failure(Unreachable(description: "CoreDevice does not list \(want)"))
+                            return
+                        }
+                        let raw = try await implementation(dev, CapabilityStaticMember<CaptureScreenshotCapability>.captureScreenshot)
+                        guard let typed = raw as? any CaptureScreenshotProtocol else {
+                            result = .failure(InputError("CoreDevice capability is not CaptureScreenshotProtocol"))
+                            return
+                        }
+                        activeCap = typed
+                    }
+                    let out = try await activeCap.captureScreenshot(displayUniqueID: nil, format: .png)
+                    guard let png = encodeCGImageToPNG(out.image) else {
+                        result = .failure(InputError("failed to encode phone screenshot CGImage"))
+                        return
+                    }
+                    result = .success((activeCap, png))
+                } catch {
+                    result = .failure(Unreachable(description: "CoreDevice screenshot: \(error)"))
+                }
+            }
+            _ = done.wait(timeout: .now() + 10)
+            switch result {
+            case .success(let (usedCap, png)):
+                shotCap = usedCap
+                try png.write(to: URL(fileURLWithPath: path))
+                return "ok"
+            case .failure(let err):
+                shotCap = nil
+                throw err
+            }
+#else
+            throw InputError("phone screenshot needs Xcode 27 CoreDevice")
+#endif
         case "touch":
             guard f.count == 4 else { throw InputError("touch down|move|up X Y") }
             let (px, py) = (try num(2), try num(3))

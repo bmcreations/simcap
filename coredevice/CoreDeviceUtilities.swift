@@ -4,6 +4,7 @@
 // CoreDevice's). Compiled into a .swiftmodule and never linked: simcap links
 // the real framework. The hinge types first ship with Xcode 27; see
 // COREDEVICE_27 in the Makefile.
+import CoreGraphics
 import Foundation
 
 #if COREDEVICE_27
@@ -16,5 +17,15 @@ public struct DeviceHingeAngleSnapshot {
   public var angle: Measurement<UnitAngle> { fatalError() }
   public var isAngleValid: Bool { fatalError() }
   public var timestamp: Double { fatalError() }
+}
+
+public enum ScreenshotImageFormat: String, CaseIterable {
+  case png
+}
+
+public struct CaptureScreenshotOutput {
+  public var image: CGImage { fatalError() }
+  public var displayUniqueID: String? { fatalError() }
+  public var imageFormat: ScreenshotImageFormat { fatalError() }
 }
 #endif

@@ -20,7 +20,7 @@ endif
 CD_FLAGS := $(if $(filter 1,$(COREDEVICE_27)),-D COREDEVICE_27)
 
 SRC :=main.swift input.swift ax.swift hub.swift orientation.swift hinge.swift pasteboard.swift displays.swift devices.swift \
-	encoder.swift phone.swift phoneinput.swift phoneax.swift wifi.swift rtp.swift hostpasteboard.swift panels.swift sps.swift budget.swift occlusion.swift banner.swift idle.swift
+	encoder.swift phone.swift phoneinput.swift phoneax.swift wifi.swift rtp.swift hostpasteboard.swift panels.swift sps.swift budget.swift occlusion.swift banner.swift idle.swift shot.swift
 
 .PHONY: simcap clean test
 
@@ -37,7 +37,7 @@ simcap:
 		-I .build/coredevice coredevice/CoreDeviceMediaStreamSupport.swift \
 		-o .build/coredevice/CoreDeviceMediaStreamSupport.swiftmodule
 	xcrun swiftc -O $(CD_FLAGS) -I .build/coredevice $(SRC) -o .build/simcap \
-		-framework VideoToolbox -framework CoreMedia -framework AppKit -framework CoreVideo -framework IOSurface -framework AVFoundation -framework CoreMediaIO \
+		-framework VideoToolbox -framework CoreMedia -framework AppKit -framework CoreVideo -framework IOSurface -framework AVFoundation -framework CoreMediaIO -lz \
 		-F /Library/Developer/PrivateFrameworks -F $(CDMS_DIR) \
 		-Xlinker -weak_framework -Xlinker CoreDevice -Xlinker -weak_framework -Xlinker CoreDeviceUtilities \
 		-Xlinker -weak_framework -Xlinker CoreDeviceMediaStreamSupport \
@@ -79,6 +79,8 @@ test:
 	.build/banner_tests
 	xcrun swiftc -parse-as-library idle.swift tests/idle_tests.swift -o .build/idle_tests
 	.build/idle_tests
+	xcrun swiftc -O -parse-as-library shot.swift tests/shot_tests.swift -framework CoreGraphics -framework ImageIO -lz -o .build/shot_tests
+	.build/shot_tests
 
 clean:
 	rm -rf .build

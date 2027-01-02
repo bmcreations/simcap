@@ -52,9 +52,9 @@ func flag(_ name: String, _ def: Int) -> Int {
 // which needs Xcode 27's (COREDEVICE_27 in the Makefile).
 if args == ["-caps"] {
 #if COREDEVICE_27
-    print("video\ninput\nui\nroute\nbitrate\nresize\npasteboard\npasteboardimage\nhit\ndevices\nphone\nphoneinput\nphonewifi\nphonehevc\nhostpasteboard\nremote")
+    print("video\ninput\nui\nroute\nbitrate\nresize\npasteboard\npasteboardimage\nhit\nscreenshot\ndevices\nphone\nphoneinput\nphoneshot\nphonewifi\nphonehevc\nhostpasteboard\nremote")
 #else
-    print("video\ninput\nui\nroute\nbitrate\nresize\nhit\ndevices\nphone\nphoneinput\nphonewifi\nphonehevc\nhostpasteboard\nremote")
+    print("video\ninput\nui\nroute\nbitrate\nresize\nhit\nscreenshot\ndevices\nphone\nphoneinput\nphonewifi\nphonehevc\nhostpasteboard\nremote")
 #endif
     exit(0)
 }
@@ -214,6 +214,22 @@ if descriptors.isEmpty {
 }
 guard !descriptors.isEmpty else { fail("no framebuffer display port") }
 
+func screenPropertyDescriptors() -> [NSObject] {
+    let ioPortsSel = NSSelectorFromString("ioPorts")
+    let propsSel = NSSelectorFromString("screenProperties")
+    guard io.responds(to: ioPortsSel),
+          let ports = io.perform(ioPortsSel)?.takeUnretainedValue() as? [NSObject]
+    else { return [] }
+    return ports.compactMap { port in
+        guard let desc = port.perform(NSSelectorFromString("descriptor"))?.takeUnretainedValue() as? NSObject,
+              desc.responds(to: propsSel)
+        else { return nil }
+        return desc
+    }
+}
+
+let screenDescriptors = screenPropertyDescriptors()
+
 // The main display is the lit one where CoreDevice says which that is (see
 // displays.swift), and otherwise the largest surface. A phone has one; the
 // others are overlays or external displays. turn is how far the surface is
@@ -222,16 +238,159 @@ guard !descriptors.isEmpty else { fail("no framebuffer display port") }
 // fold never streams a panel unturned. id is the chosen panel's screenID,
 // which input aims each touch at, so a touch lands on the panel the stream
 // shows rather than the one CoreDevice last named.
-func currentSurface() -> (surf: IOSurface, turn: Int, id: UInt32)? {
-    let surfs: [IOSurface] = descriptors.compactMap { d in
-        d.perform(NSSelectorFromString("framebufferSurface")).map { unsafeBitCast($0.takeUnretainedValue(), to: IOSurface.self) }
+func currentDisplay() -> (surf: IOSurface, desc: NSObject, turn: Int, id: UInt32)? {
+    let pairs: [(NSObject, IOSurface)] = descriptors.compactMap { d in
+        d.perform(NSSelectorFromString("framebufferSurface")).map { (d, unsafeBitCast($0.takeUnretainedValue(), to: IOSurface.self)) }
     }
     let h = litHistory()
-    let cands = surfs.map { s in Candidate(width: s.width, height: s.height, black: { surfaceIsBlack(s) }) }
+    let cands = pairs.map { _, s in Candidate(width: s.width, height: s.height, black: { surfaceIsBlack(s) }) }
     guard let pick = chooseSurface(cands, panels: panelCount(), lit: h.lit, lastLit: h.last,
                                    unknownFor: h.unknownFor, specs: panelSpecsBuiltIn())
     else { return nil }
-    return (surfs[pick.index], pick.turn, pick.id)
+    let (desc, surf) = pairs[pick.index]
+    return (surf, desc, pick.turn, pick.id)
+}
+
+func currentSurface() -> (surf: IOSurface, turn: Int, id: UInt32)? {
+    currentDisplay().map { ($0.surf, $0.turn, $0.id) }
+}
+
+@objc private protocol SimScreenProps {
+    var uiOrientation: UInt32 { get }
+}
+
+func displayUITurn(_ desc: NSObject, surfaceID: UInt32) -> Int? {
+    let propsSel = NSSelectorFromString("screenProperties")
+    let orientSel = NSSelectorFromString("uiOrientation")
+    let fbSel = NSSelectorFromString("framebufferSurface")
+
+    func readTurn(_ d: NSObject) -> Int? {
+        guard d.responds(to: propsSel),
+              let rawProps = d.perform(propsSel)?.takeUnretainedValue()
+        else { return nil }
+        let obj = rawProps as AnyObject
+        guard obj.responds(to: orientSel) else { return nil }
+        let props = unsafeBitCast(rawProps, to: SimScreenProps.self)
+        return uiOrientationTurn(Int(props.uiOrientation))
+    }
+
+    if let t = readTurn(desc) { return t }
+    let sds = screenDescriptors.isEmpty ? screenPropertyDescriptors() : screenDescriptors
+    for sd in sds where sd.responds(to: fbSel) {
+        if let s = sd.perform(fbSel).map({ unsafeBitCast($0.takeUnretainedValue(), to: IOSurface.self) }),
+           IOSurfaceGetID(s) == surfaceID,
+           let t = readTurn(sd) {
+            return t
+        }
+    }
+    if sds.count == 1, let t = readTurn(sds[0]) {
+        return t
+    }
+    return nil
+}
+
+// captureScreenshot snapshots the live IOSurface under a read-only lock,
+// verifies the surface did not change mid-copy, encodes an upright PNG in
+// parallel off the main thread, and writes it to path. Any unsupported layout,
+// non-opaque pixel or torn capture throws so loupe can fall back to simctl.
+func captureScreenshot(to path: String) throws {
+    struct Snapshot {
+        let base: UnsafeMutablePointer<UInt8>
+        let width: Int
+        let height: Int
+        let turn: Int
+    }
+
+    var snap: Snapshot?
+    var lastErr: Error = InputError("no framebuffer surface")
+
+    for _ in 0..<3 {
+        let result: Result<Snapshot?, Error> = DispatchQueue.main.sync {
+            CFRunLoopRunInMode(.defaultMode, 0, false)
+            guard (device.value(forKey: "state") as? NSNumber)?.intValue == 3 else {
+                return .failure(InputError("simulator is not booted"))
+            }
+            guard let cur = currentDisplay() else {
+                return .failure(InputError("no framebuffer surface"))
+            }
+            let surf = cur.surf
+            let surfID = IOSurfaceGetID(surf)
+            let uiTurn = displayUITurn(cur.desc, surfaceID: surfID)
+            let turn: Int
+            if cur.turn != 0 {
+                // Multi-panel nativeRotation (e.g. Duo inner panel): keep
+                // panelTurn when upright, fall back to simctl if additionally rotated.
+                if let uiTurn, uiTurn != 0 {
+                    return .failure(InputError("rotated non-native panel"))
+                }
+                turn = cur.turn
+            } else {
+                turn = uiTurn ?? 0
+            }
+            let fmt = IOSurfaceGetPixelFormat(surf)
+            guard fmt == kCVPixelFormatType_32BGRA,
+                  IOSurfaceGetPlaneCount(surf) == 0,
+                  surf.bytesPerElement == 4
+            else {
+                return .failure(InputError("unsupported pixel format \(fmt)"))
+            }
+            let w = surf.width
+            let h = surf.height
+            let bpr = surf.bytesPerRow
+            let rowBytes = w * 4
+            guard w > 0, h > 0, w <= maxScreenshotDim, h <= maxScreenshotDim,
+                  w * h <= maxScreenshotPixels, bpr >= rowBytes
+            else {
+                return .failure(InputError("unsupported surface dimensions \(w)x\(h)"))
+            }
+            var seedBefore: UInt32 = 0
+            guard IOSurfaceLock(surf, .readOnly, &seedBefore) == kIOReturnSuccess else {
+                return .failure(InputError("IOSurfaceLock failed"))
+            }
+            let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: h * rowBytes)
+            let srcBase = IOSurfaceGetBaseAddress(surf).assumingMemoryBound(to: UInt8.self)
+            if bpr == rowBytes {
+                memcpy(dst, srcBase, h * rowBytes)
+            } else {
+                for y in 0..<h {
+                    memcpy(dst.advanced(by: y * rowBytes), srcBase.advanced(by: y * bpr), rowBytes)
+                }
+            }
+            var seedAfter: UInt32 = 0
+            let unlockRC = IOSurfaceUnlock(surf, .readOnly, &seedAfter)
+            let afterSurf = cur.desc.perform(NSSelectorFromString("framebufferSurface"))
+                .map { unsafeBitCast($0.takeUnretainedValue(), to: IOSurface.self) }
+            let afterID = afterSurf.map { IOSurfaceGetID($0) } ?? 0
+            if unlockRC != kIOReturnSuccess || seedBefore != seedAfter || afterID != surfID || displayUITurn(cur.desc, surfaceID: afterID) != uiTurn {
+                dst.deallocate()
+                return .success(nil) // frame changed mid-copy; retry
+            }
+            return .success(Snapshot(base: dst, width: w, height: h, turn: turn))
+        }
+        switch result {
+        case .success(let s?):
+            snap = s
+        case .success(nil):
+            lastErr = InputError("surface changed during capture")
+            continue
+        case .failure(let e):
+            throw e
+        }
+        break
+    }
+
+    guard let s = snap else { throw lastErr }
+    defer { s.base.deallocate() }
+    guard let png = encodeBGRAtoPNG(
+        base: s.base,
+        width: s.width,
+        height: s.height,
+        bytesPerRow: s.width * 4,
+        turn: s.turn
+    ) else {
+        throw InputError("unsupported pixel alpha or dimensions")
+    }
+    try png.write(to: URL(fileURLWithPath: path))
 }
 
 // surfaceIsBlack reads a 32-bit surface read-only and says whether it is
@@ -248,10 +407,12 @@ watchLitDisplay(udid: udid)
 streamName = deviceName
 
 if inputMode {
-    runInput(device: device, udid: udid) {
+    runInput(device: device, udid: udid, screen: {
         guard let s = currentSurface() else { return (0, 0, 0, 0) }
         return (s.surf.width, s.surf.height, s.turn, s.id)
-    }
+    }, screenshot: { path in
+        try captureScreenshot(to: path)
+    })
 }
 
 // On a foldable, black frames are held back for up to 350ms from a switch
