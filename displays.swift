@@ -42,7 +42,8 @@ func loadPanelSpecs(device: NSObject) {
     for d in displays {
         guard let id = (d["screenID"] as? NSNumber)?.uint32Value else { continue }
         let rot = (d["nativeRotation"] as? NSNumber)?.intValue ?? 0
-        let spec = PanelSpec(turn: (360 - rot % 360) % 360, scale: (d["scale"] as? NSNumber)?.doubleValue ?? 0,
+        let turn = panelTurn(nativeRotation: rot, chrome: d["chromeIdentifier"] as? String)
+        let spec = PanelSpec(turn: turn, scale: (d["scale"] as? NSNumber)?.doubleValue ?? 0,
                                    width: (d["width"] as? NSNumber)?.intValue ?? 0,
                                    height: (d["height"] as? NSNumber)?.intValue ?? 0, id: id)
         panelSpecs[id] = spec

@@ -31,6 +31,13 @@ struct PanelSpec {
     var turn: Int, scale: Double, width: Int = 0, height: Int = 0, id: UInt32 = 0
 }
 
+// Apple Watch already supplies an upright surface. The Series 12 reports
+// nativeRotation 90 for the same 416×496 pixels returned by simctl.
+func panelTurn(nativeRotation: Int, chrome: String?) -> Int {
+    if chrome?.hasPrefix("com.apple.dt.devicekit.chrome.watch") == true { return 0 }
+    return (360 - nativeRotation % 360) % 360
+}
+
 // Candidate is one framebuffer surface: its size, and whether it is solid
 // black, asked only when the choice needs it.
 struct Candidate {

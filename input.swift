@@ -14,7 +14,7 @@
 //   touch2 down|move|up X0 Y0 X1 Y1   two fingers, CoreDevice only
 //   pinch X Y FROM TO MS       two fingers either side of X,Y on a level
 //                              line, FROM px apart moving to TO px apart
-//   button home|lock|appSwitcher
+//   button home|lock|appSwitcher|playPause|crownUp|crownDown
 //   key USAGE [shift]          press and release one HID keyboard usage
 //   keydown USAGE | keyup USAGE
 //   size                       -> ok W H
@@ -114,6 +114,28 @@ private final class HID {
         try send(button(code, 1, buttonTarget))
         usleep(100_000)
         try send(button(code, 2, buttonTarget))
+    }
+
+    // SimulatorKit delivers the Digital Crown separately from the keyboard
+    // and digitizer, including when CoreDevice owns those two devices.
+    func turnCrown(down: Bool) throws {
+        typealias CrownFn = @convention(c) (Double) -> UnsafeMutableRawPointer?
+        guard let symbol = dlsym(anyImage, "IndigoHIDMessageForDigitalCrownEvent") else {
+            throw InputError("SimulatorKit has no Digital Crown support")
+        }
+        let crown = unsafeBitCast(symbol, to: CrownFn.self)
+        // Send a short turn over several ticks. The app determines the distance.
+        for _ in 0..<4 {
+            try send(crown(down ? 50 : -50))
+            usleep(32_000)
+        }
+    }
+
+    func playPause() throws {
+        // Consumer page, Play/Pause. The keyboard space bar is text in a field.
+        try send(arbitrary(touchTarget, 0x0c, 0xcd, 1))
+        usleep(80_000)
+        try send(arbitrary(touchTarget, 0x0c, 0xcd, 2))
     }
 
     // Page 7 is the HID keyboard page; operation 1 is down and 2 is up.
@@ -253,6 +275,7 @@ func runInput(device: NSObject, udid: String, screen: @escaping () -> (Int, Int,
             switch f[1] {
             case "home": try hid.press(0)
             case "lock": try hid.press(1)
+            case "playPause": try hid.playPause()
             // Two Home presses 150ms apart, as a finger does it. The switcher
             // was shown on the first try this way.
             case "appSwitcher":
@@ -386,6 +409,7 @@ func runInput(device: NSObject, udid: String, screen: @escaping () -> (Int, Int,
             switch f[1] {
             case "home": try h.press(consumer: 0x40)
             case "lock": try h.press(consumer: 0x30)
+            case "playPause": try h.press(consumer: 0xcd)
             case "appSwitcher":
                 try h.press(consumer: 0x40)
                 usleep(150_000)
@@ -474,6 +498,14 @@ func runInput(device: NSObject, udid: String, screen: @escaping () -> (Int, Int,
                         }
                     }
                     reply = "ok " + (try orientation!.handle(f))
+                } catch { reply = "err \(error)" }
+                writeReply(reply)
+                continue
+            }
+            if f.count == 2, f[0] == "button", f[1] == "crownUp" || f[1] == "crownDown" {
+                do {
+                    try hid.turnCrown(down: f[1] == "crownDown")
+                    reply = "ok"
                 } catch { reply = "err \(error)" }
                 writeReply(reply)
                 continue

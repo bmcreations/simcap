@@ -46,6 +46,10 @@ func fixturePanels(_ name: String) -> [PanelState] {
 @main
 struct PanelsTests {
     static func main() {
+        check(panelTurn(nativeRotation: 90, chrome: "com.apple.dt.devicekit.chrome.watch5b") == 0, "Watch surface is upright")
+        check(panelTurn(nativeRotation: 270, chrome: "com.apple.dt.devicekit.chrome.iphone") == 90, "Duo inner panel turns")
+        check(panelTurn(nativeRotation: 90, chrome: nil) == 270, "unnamed display keeps its turn")
+
         // The lit panel wins.
         var p = pick(duo(), lit: inner, last: cover)
         check(p?.w == 2007 && p?.turn == 90, "lit inner: \(String(describing: p))")

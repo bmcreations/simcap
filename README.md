@@ -1,7 +1,7 @@
 # simcap
 
 The macOS helper [loupe](https://github.com/bmcreations/loupe) runs to stream
-and drive iOS simulators and physical iPhones. loupe starts it as a child
+and drive iOS, tvOS and watchOS simulators and physical iPhones. Loupe starts it as a child
 process and talks to it over stdin and stdout; it isn't meant to be run by
 hand, though it can be.
 
@@ -24,6 +24,15 @@ simcap -caps                            print what this build can do
 Each mode is documented at the top of its source file. loupe's
 [docs/ios.md](https://github.com/bmcreations/loupe/blob/main/docs/ios.md)
 covers how the server uses them.
+
+## Apple TV and Apple Watch
+
+In `-input` mode, Apple TV takes arrow keys, Return for Select, Escape for
+Menu and `button playPause`. On Apple Watch, `button home` presses the
+Digital Crown. Use `button crownUp` or `button crownDown` for a short turn.
+The distance depends on the app. The Watch framebuffer is already upright,
+so its display profile's rotation does not apply to video, screenshots or
+touch coordinates.
 
 ## Private frameworks
 
